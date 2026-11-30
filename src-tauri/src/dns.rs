@@ -13,7 +13,8 @@ use std::{
     collections::HashMap,
     io,
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -21,10 +22,18 @@ type Lookup = Box<dyn Fn(&str) -> io::Result<Vec<IpAddr>> + Send + Sync>;
 /// None while the lookup runs.
 type Outcome = Option<Result<Vec<IpAddr>, String>>;
 
+/// Lets async (reqwest, WebSocket) and blocking (batch retry) callers wait on
+/// the same in-flight DNS lookup without polling or extra runtimes.
+#[derive(Clone, Debug)]
+struct RunningLookup {
+    watch: watch::Receiver<Outcome>,
+    sync: Arc<(Mutex<Outcome>, Condvar)>,
+}
+
 #[derive(Default)]
 struct State {
     known: HashMap<String, Vec<IpAddr>>,
-    running: HashMap<String, watch::Receiver<Outcome>>,
+    running: HashMap<String, RunningLookup>,
 }
 
 pub struct CachingResolver {
@@ -57,12 +66,28 @@ pub fn warm_provider(provider_id: &str) {
     }
 }
 
+/// Resolves `host` through the process-wide cache for async callers such as
+/// live WebSocket streaming. IP literals return immediately without DNS.
+pub async fn resolve_host(host: &str) -> Result<Vec<IpAddr>, String> {
+    shared().resolve_async(host).await
+}
+
 /// A connection to `host` failed: look it up again in the background, keeping
 /// the known addresses until the answer arrives.
 pub fn refresh(host: &str) {
+    if host.parse::<IpAddr>().is_ok() {
+        return;
+    }
     let resolver = shared();
     let mut state = resolver.state();
-    resolver.start(&mut state, host);
+    let _ = resolver.start(&mut state, host);
+}
+
+/// Starts (or joins) a refresh for `host` and waits up to `budget` for it to
+/// finish. Returns true if fresh addresses arrived; otherwise the lookup keeps
+/// running in the background and the last good addresses remain cached.
+pub fn refresh_wait(host: &str, budget: Duration) -> bool {
+    shared().refresh_wait(host, budget)
 }
 
 fn api_host(provider_id: &str) -> Option<&'static str> {
@@ -88,7 +113,7 @@ impl CachingResolver {
     }
 
     /// The known addresses, or the running lookup to wait for.
-    fn addresses(self: &Arc<Self>, host: &str) -> Result<Vec<IpAddr>, watch::Receiver<Outcome>> {
+    fn addresses(self: &Arc<Self>, host: &str) -> Result<Vec<IpAddr>, RunningLookup> {
         let mut state = self.state();
         match state.known.get(host) {
             Some(addrs) => Ok(addrs.clone()),
@@ -96,24 +121,84 @@ impl CachingResolver {
         }
     }
 
+    async fn resolve_async(self: &Arc<Self>, host: &str) -> Result<Vec<IpAddr>, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        match self.addresses(host) {
+            Ok(addrs) => Ok(addrs),
+            Err(mut running) => {
+                let outcome = running
+                    .watch
+                    .wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| "DNS lookup could not start".to_owned())?
+                    .clone();
+                outcome.unwrap_or_else(|| Err("DNS lookup ended without an answer".into()))
+            }
+        }
+    }
+
+    fn refresh_wait(self: &Arc<Self>, host: &str, budget: Duration) -> bool {
+        if host.parse::<IpAddr>().is_ok() {
+            return false;
+        }
+        let running = {
+            let mut state = self.state();
+            self.start(&mut state, host)
+        };
+        let deadline = Instant::now() + budget;
+        let (lock, ready) = &*running.sync;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, wait) = ready
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+            if wait.timed_out() {
+                break;
+            }
+        }
+        guard.as_ref().is_some_and(Result::is_ok)
+    }
+
     /// Starts a lookup on its own thread unless one is running for `host`.
-    fn start(self: &Arc<Self>, state: &mut State, host: &str) -> watch::Receiver<Outcome> {
+    fn start(self: &Arc<Self>, state: &mut State, host: &str) -> RunningLookup {
         if let Some(running) = state.running.get(host) {
             return running.clone();
         }
-        let (sender, receiver) = watch::channel(None);
+        let (sender, watch) = watch::channel(None);
+        let sync = Arc::new((Mutex::new(None), Condvar::new()));
+        let running = RunningLookup {
+            watch,
+            sync: sync.clone(),
+        };
         let (resolver, name) = (self.clone(), host.to_owned());
         let spawned = std::thread::Builder::new()
             .name("parla-dns".into())
-            .spawn(move || resolver.finish(&name, sender));
+            .spawn(move || resolver.finish(&name, sender, sync));
         if spawned.is_ok() {
-            state.running.insert(host.to_owned(), receiver.clone());
+            state.running.insert(host.to_owned(), running.clone());
+        } else {
+            let (lock, ready) = &*running.sync;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Err("DNS lookup could not start".into()));
+            ready.notify_all();
         }
-        // A failed spawn drops the sender: the waiter sees the channel close.
-        receiver
+        // A failed spawn drops the sender: async waiters see the channel close.
+        running
     }
 
-    fn finish(&self, host: &str, sender: watch::Sender<Outcome>) {
+    fn finish(
+        &self,
+        host: &str,
+        sender: watch::Sender<Outcome>,
+        sync: Arc<(Mutex<Outcome>, Condvar)>,
+    ) {
         let outcome = (self.lookup)(host)
             .and_then(|addrs| {
                 if addrs.is_empty() {
@@ -130,25 +215,19 @@ impl CachingResolver {
         }
         state.running.remove(host);
         drop(state);
+        let (lock, ready) = &*sync;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome.clone());
+        ready.notify_all();
         sender.send_replace(Some(outcome));
     }
 }
 
 impl Resolve for Cached {
     fn resolve(&self, name: Name) -> Resolving {
-        let found = self.0.addresses(name.as_str());
+        let resolver = self.0.clone();
+        let host = name.as_str().to_owned();
         Box::pin(async move {
-            let addrs = match found {
-                Ok(addrs) => addrs,
-                Err(mut running) => {
-                    let outcome = running
-                        .wait_for(Option::is_some)
-                        .await
-                        .map_err(|_| "DNS lookup could not start")?
-                        .clone();
-                    outcome.unwrap_or_else(|| Err("DNS lookup ended without an answer".into()))?
-                }
-            };
+            let addrs = resolver.resolve_async(&host).await?;
             // Port 0: the connector puts the URL's port in.
             let addrs: Addrs = Box::new(addrs.into_iter().map(|ip| SocketAddr::new(ip, 0)));
             Ok(addrs)
@@ -182,12 +261,12 @@ mod tests {
     const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const OTHER: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 
-    fn wait(running: watch::Receiver<Outcome>) -> Outcome {
-        let mut running = running;
+    fn wait(running: RunningLookup) -> Outcome {
+        let mut watch = running.watch;
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(async move { running.wait_for(Option::is_some).await.unwrap().clone() })
+            .block_on(async move { watch.wait_for(Option::is_some).await.unwrap().clone() })
     }
 
     /// Answers lookup N with `answer(N)`; lookup 0 waits for the gate when
@@ -292,5 +371,38 @@ mod tests {
             .unwrap();
         assert_eq!(body, "ok");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn refresh_wait_returns_fresh_addresses_or_times_out_keeping_the_old_ones() {
+        let (resolver, calls, gate) = scripted(false, |call| match call {
+            0 => Ok(vec![LOCAL]),
+            1 => Ok(vec![OTHER]),
+            _ => {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(vec![LOCAL])
+            }
+        });
+        let _ = gate;
+        assert_eq!(
+            wait(resolver.addresses("api.example").unwrap_err()),
+            Some(Ok(vec![LOCAL]))
+        );
+        assert!(resolver.refresh_wait("api.example", Duration::from_secs(1)));
+        assert_eq!(resolver.addresses("api.example").unwrap(), vec![OTHER]);
+        // Slow lookup: times out without losing the last good addresses.
+        assert!(!resolver.refresh_wait("api.example", Duration::from_millis(20)));
+        assert_eq!(resolver.addresses("api.example").unwrap(), vec![OTHER]);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn resolve_async_passes_ip_literals_through_without_dns() {
+        let (resolver, calls, _) = scripted(false, |_| panic!("IP literal must not call DNS"));
+        assert_eq!(
+            resolver.resolve_async("127.0.0.1").await.unwrap(),
+            vec![LOCAL]
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

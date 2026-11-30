@@ -50,8 +50,14 @@ pub fn unless_cancelled<T>(
     None
 }
 
-/// Sends `request`, and once more when no connection could be made: nothing
-/// reached the server, so the retry cannot double a transcription (PARLA-108).
+/// How long a connect-failure retry waits for a fresh DNS answer before
+/// falling back to the last known addresses (keeps fast DNS refreshes usable
+/// on the retry without stalling behind a 12 s VPN DNS server).
+const DNS_REFRESH_BUDGET: Duration = Duration::from_secs(2);
+
+/// Sends `request`, and once more when no connection could be made or an idle
+/// pooled socket was reset before a reply: nothing was processed by the
+/// server, so the retry cannot double a transcription (PARLA-108, PARLA-110).
 /// The body must be in memory (`Body::buffer`) for the request to be resent.
 pub(crate) fn execute(
     client: &reqwest::blocking::Client,
@@ -60,10 +66,10 @@ pub(crate) fn execute(
     let again = request.try_clone();
     match (client.execute(request), again) {
         (Err(error), Some(again)) if error.is_connect() => {
-            // The cached address may have gone stale: look it up again for
-            // the next request, without waiting for the answer here.
+            // The cached address may have gone stale: wait briefly for a fresh
+            // lookup so the retry can use it, without blocking on slow DNS.
             if let Some(host) = again.url().host_str() {
-                crate::dns::refresh(host);
+                crate::dns::refresh_wait(host, DNS_REFRESH_BUDGET);
             }
             crate::log::error(&format!(
                 "Connection failed, retrying once: {}",
@@ -71,8 +77,45 @@ pub(crate) fn execute(
             ));
             client.execute(again).map_err(transport_error)
         }
+        (Err(error), Some(again)) if is_stale_connection_reset(&error) => {
+            crate::log::error(&format!(
+                "Connection reset before reply, retrying once: {}",
+                transport_error(error)
+            ));
+            client.execute(again).map_err(transport_error)
+        }
         (result, _) => result.map_err(transport_error),
     }
+}
+
+/// True when a POST failed while writing to a closed/reset pooled socket
+/// (e.g. Windows WSAECONNRESET / os error 10054) before any reply arrived.
+fn is_stale_connection_reset(error: &reqwest::Error) -> bool {
+    if !error.is_request() || error.is_timeout() || error.is_connect() {
+        return false;
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) {
+                return true;
+            }
+        }
+        let text = cause.to_string();
+        if text.contains("connection closed before message completed")
+            || text.contains("channel closed")
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 /// Reads a multipart body into memory. Streamed, a failed connection surfaces
@@ -290,5 +333,47 @@ mod transport_tests {
         assert!(detail.contains("Connect"), "{detail}");
         assert!(!detail.contains("body error"), "{detail}");
         assert_eq!(lookups.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stale_pooled_socket_reset_is_retried_once_and_succeeds() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // Connection 1: answer the warm-up POST with keep-alive, then close
+            // the socket as soon as the client starts writing a second POST.
+            let (mut first, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = first.read(&mut buf);
+            first
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                .unwrap();
+            let _ = first.flush();
+            // Wait briefly for the client to pool the connection, then close.
+            std::thread::sleep(Duration::from_millis(30));
+            drop(first);
+
+            // Connection 2: serves the retried POST cleanly.
+            let (mut second, _) = listener.accept().unwrap();
+            let _ = second.read(&mut buf);
+            second
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\nretried",
+                )
+                .unwrap();
+        });
+        let client = reqwest::blocking::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/v1/stt");
+        let warm = client.post(&url).body("first").build().unwrap();
+        assert_eq!(execute(&client, warm).unwrap().text().unwrap(), "ok");
+        // Let the server drop the pooled socket before we reuse it.
+        std::thread::sleep(Duration::from_millis(80));
+        let second = client.post(&url).body("second").build().unwrap();
+        assert_eq!(execute(&client, second).unwrap().text().unwrap(), "retried");
+        server.join().unwrap();
     }
 }

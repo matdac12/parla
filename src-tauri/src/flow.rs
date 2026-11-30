@@ -264,6 +264,9 @@ fn run_session(
     cancelled: Arc<AtomicBool>,
     command_pressed_at: Option<Instant>,
 ) {
+    // Esc stays armed until the run ends (PARLA-63), or a dictation's paste
+    // (PARLA-15), including early exits when the microphone fails to start.
+    let _disarm_at_end = DisarmEsc;
     let command = command_pressed_at.is_some();
     let recording = crate::recorder::recorder()
         .ok_or_else(|| ProviderError::Other("No microphone available".into()))
@@ -273,6 +276,38 @@ fn run_session(
                 .map_err(|e| ProviderError::Other(format!("Recording failed: {e}")))?;
             Ok(recorder)
         });
+    // If the microphone could not start for a dictation, wait at most MIN_HOLD
+    // so stray <300 ms chords still cancel silently, then alert immediately
+    // instead of letting the user speak into a dead mic until key-up.
+    if !command && recording.is_err() {
+        let key_up = match released.recv_timeout(MIN_HOLD) {
+            Ok(at) => at,
+            Err(_) => Instant::now(),
+        };
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let overlay = crate::overlay::begin_processing(app);
+        let ending = finish_session_with_error(
+            app,
+            Err(recording.err().expect("checked error")),
+            &settings,
+            started_at,
+            key_up,
+            Completion {
+                hold_error: None,
+                paste: true,
+                auto_send: settings.auto_send,
+                stream: None,
+                batch: None,
+                focus: None,
+            },
+        );
+        if let Some(ending) = ending {
+            overlay.finish(ending);
+        }
+        return;
+    }
     // After the mic started, so it never delays the first syllable. A
     // cancelled hold drops it unread.
     let focus = (recording.is_ok() && settings.safety_net).then(focus_probe::start);
@@ -366,9 +401,6 @@ fn run_session(
         stream
     };
     let audio = recording.map(|recorder| recorder.stop_raw());
-    // Esc stays armed until the run ends (PARLA-63), or a dictation's paste
-    // (PARLA-15).
-    let _disarm_at_end = DisarmEsc;
     // On stop or cancel, not after the paste.
     drop(dimmed);
     if cancelled.load(Ordering::Acquire) {
@@ -559,9 +591,9 @@ fn finish_session_with_error(
                     )
                 })
             };
-            // Cancelled after key-up: no notice, no clip for Retry and no row,
-            // as for Esc while recording.
-            if result.is_err() && is_cancelled() {
+            // Cancelled after key-up, or a silent hold with a clean empty live
+            // result: no notice, no clip for Retry and no row.
+            if (result.is_err() && is_cancelled()) || matches!(result, Ok(Delivery::Silent)) {
                 return None;
             }
             if let Err(error) = &result {
@@ -594,6 +626,9 @@ enum Delivery {
     /// Caught by the Safety Net: shown in the Card, with nothing pasted and
     /// the clipboard untouched (PARLA-80).
     Shown(String),
+    /// Live streaming finished cleanly with no words and the clip had no
+    /// speech energy: dismissed quietly without batch fallback or a toast.
+    Silent,
 }
 
 /// The paste point: a confident "not editable" opens the Card instead of
@@ -625,7 +660,7 @@ fn dictation_ending(
                 eprintln!("Dictation delivered after the hold ended early: {hold}");
             }
             let ending = match delivery {
-                Delivery::Pasted(_) => Ending::Done,
+                Delivery::Pasted(_) | Delivery::Silent => Ending::Done,
                 Delivery::Shown(text) => Ending::Card(crate::card::Card::caught_dictation(text)),
             };
             (ending, None)
@@ -794,6 +829,10 @@ impl command_mode::HistorySink for AppHistory<'_> {
 
 trait RecoverySource {
     fn batch_clip(&self) -> &crate::clip::Clip;
+    /// Whether the recorded audio has any speech energy.
+    fn has_speech(&self) -> bool {
+        true
+    }
     /// The batch request, on the calling thread unless the source says otherwise.
     fn transcribe_batch(
         &self,
@@ -807,10 +846,17 @@ impl RecoverySource for crate::clip::Clip {
     fn batch_clip(&self) -> &crate::clip::Clip {
         self
     }
+    fn has_speech(&self) -> bool {
+        let samples: Vec<f32> = self.samples.iter().map(|&s| s as f32 / 32768.0).collect();
+        crate::segment::has_speech(&samples, self.sample_rate)
+    }
 }
 impl RecoverySource for crate::recorder::RecoveryAudio {
     fn batch_clip(&self) -> &crate::clip::Clip {
         self.clip()
+    }
+    fn has_speech(&self) -> bool {
+        crate::recorder::RecoveryAudio::has_speech(self)
     }
 }
 
@@ -902,6 +948,9 @@ impl RecoverySource for BatchClip {
     fn batch_clip(&self) -> &crate::clip::Clip {
         self.audio.clip()
     }
+    fn has_speech(&self) -> bool {
+        self.audio.has_speech()
+    }
     fn transcribe_batch(
         &self,
         provider: &dyn SttProvider,
@@ -948,6 +997,12 @@ fn streaming_model(provider_id: &str, settings: &Settings) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transcribed {
+    Text,
+    Silent,
+}
+
 fn transcribe_and_paste(
     provider: &dyn SttProvider,
     clip: &impl RecoverySource,
@@ -957,7 +1012,9 @@ fn transcribe_and_paste(
     streamed: Option<Result<crate::streaming::Streamed, ProviderError>>,
     paste: impl FnOnce(&str, Duration) -> Result<Delivery, String>,
 ) -> Result<Delivery, ProviderError> {
-    transcribe(provider, clip, settings, key_up, record, streamed)?;
+    if transcribe(provider, clip, settings, key_up, record, streamed)? == Transcribed::Silent {
+        return Ok(Delivery::Silent);
+    }
     if record.text.trim().is_empty() {
         return Err(ProviderError::Other(
             "Provider returned an empty transcript".into(),
@@ -971,6 +1028,7 @@ fn transcribe_and_paste(
     match &delivery {
         Delivery::Pasted(at) => record.pasted = Some(timing::offset_ms(key_up, *at)),
         Delivery::Shown(_) => record.outcome = Some(timing::CommandOutcome::Shown),
+        Delivery::Silent => {}
     }
     Ok(delivery)
 }
@@ -987,8 +1045,10 @@ fn transcribe_instruction(
     streamed: Option<Result<crate::streaming::Streamed, ProviderError>>,
 ) -> Option<Result<(), ProviderError>> {
     match transcribe(provider, clip, settings, key_up, record, streamed) {
-        Ok(()) if record.text.trim().is_empty() => None,
-        outcome => Some(outcome),
+        Ok(Transcribed::Silent) => None,
+        Ok(Transcribed::Text) if record.text.trim().is_empty() => None,
+        Ok(Transcribed::Text) => Some(Ok(())),
+        Err(error) => Some(Err(error)),
     }
 }
 
@@ -1000,7 +1060,7 @@ fn transcribe(
     key_up: Instant,
     record: &mut DictationRecord,
     streamed: Option<Result<crate::streaming::Streamed, ProviderError>>,
-) -> Result<(), ProviderError> {
+) -> Result<Transcribed, ProviderError> {
     if let crate::provider::Availability::Unavailable(reason) = provider.availability(settings) {
         return Err(ProviderError::MissingConfig(reason));
     }
@@ -1012,6 +1072,15 @@ fn transcribe(
             record.stream_setup_ms = result.setup_ms;
             record.first_caption_ms = result.first_caption_ms;
             Ok(result.text)
+        }
+        Some(Ok(result)) if !clip.has_speech() => {
+            record.transcription_mode = Some("streaming".into());
+            record.model = Some(result.model);
+            record.stream_setup_ms = result.setup_ms;
+            record.first_caption_ms = result.first_caption_ms;
+            record.provider_returned = Some(timing::elapsed_ms(key_up));
+            record.text.clear();
+            return Ok(Transcribed::Silent);
         }
         attempt => {
             record.transcription_mode = Some(
@@ -1034,7 +1103,7 @@ fn transcribe(
     };
     record.provider_returned = Some(timing::elapsed_ms(key_up));
     record.text = transcript?;
-    Ok(())
+    Ok(Transcribed::Text)
 }
 #[cfg(test)]
 mod pipeline_tests {
@@ -1233,6 +1302,59 @@ mod pipeline_tests {
         assert_eq!(pastes, ["Complete recovered transcript"]);
         assert_eq!(record.transcription_mode.as_deref(), Some("batch_fallback"));
         assert!(record.stream_error.is_some());
+    }
+
+    #[test]
+    fn clean_empty_stream_dismisses_silent_holds_but_falls_back_when_speech_was_captured() {
+        let silent = crate::clip::Clip::new(vec![0; 16_000]);
+        let mut record = DictationRecord::new(SystemTime::now(), "fake");
+        let delivered = transcribe_and_paste(
+            &FakeProvider(Err(ProviderError::Other("batch must not run".into()))),
+            &silent,
+            &Settings::default(),
+            Instant::now(),
+            &mut record,
+            Some(Ok(crate::streaming::Streamed {
+                text: String::new(),
+                model: "live-model".into(),
+                setup_ms: Some(12),
+                first_caption_ms: None,
+            })),
+            |_, _| panic!("a silent hold must not paste"),
+        )
+        .unwrap();
+        assert_eq!(delivered, Delivery::Silent);
+        assert_eq!(record.transcription_mode.as_deref(), Some("streaming"));
+
+        // Actual speech with an empty live result still falls back to batch.
+        let speech = crate::clip::Clip::new(
+            (0..16_000)
+                .map(|n| ((n as f32 * 0.07).sin() * 6000.0) as i16)
+                .collect(),
+        );
+        let mut record = DictationRecord::new(SystemTime::now(), "fake");
+        let mut pasted = Vec::new();
+        let delivered = transcribe_and_paste(
+            &FakeProvider(Ok("Recovered speech".into())),
+            &speech,
+            &Settings::default(),
+            Instant::now(),
+            &mut record,
+            Some(Ok(crate::streaming::Streamed {
+                text: String::new(),
+                model: "live-model".into(),
+                setup_ms: Some(12),
+                first_caption_ms: None,
+            })),
+            |text, _| {
+                pasted.push(text.to_owned());
+                Ok(Delivery::Pasted(Instant::now()))
+            },
+        )
+        .unwrap();
+        assert!(matches!(delivered, Delivery::Pasted(_)));
+        assert_eq!(pasted, ["Recovered speech"]);
+        assert_eq!(record.transcription_mode.as_deref(), Some("batch_fallback"));
     }
     impl SttProvider for FakeProvider {
         fn id(&self) -> &'static str {

@@ -191,6 +191,32 @@ pub fn compress_silence(samples: &[f32]) -> Option<Vec<f32>> {
     (!phrases.is_empty()).then(|| phrases.concat())
 }
 
+/// Conservative check for whether a recording contains any speech energy, at
+/// any device sample rate. Used only after a live stream already returned a
+/// clean empty transcript, to avoid a wasted batch upload on silent holds
+/// while keeping batch fallback whenever the user actually spoke.
+pub fn has_speech(samples: &[f32], sample_rate: u32) -> bool {
+    if samples.is_empty() || sample_rate == 0 {
+        return false;
+    }
+    let frame = ((sample_rate as usize) * 30 / 1000).max(1);
+    let min_tail = ((sample_rate as usize) * 10 / 1000).max(1);
+    let mut min_rms = f32::INFINITY;
+    let mut max_rms = 0.0f32;
+    for (frames, chunk) in samples.chunks(frame).enumerate() {
+        if frames > 0 && chunk.len() < min_tail {
+            break;
+        }
+        let level = rms(chunk);
+        min_rms = min_rms.min(level);
+        max_rms = max_rms.max(level);
+    }
+    // Above the absolute quiet floor, and either clearly louder than the
+    // clip's own quietest frame (quiet speech in a quiet room) or clearly
+    // audible throughout (speech that began before any silence).
+    max_rms > ABSOLUTE_FLOOR && (max_rms > min_rms * 2.5 || max_rms > 0.015)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +323,27 @@ mod tests {
             phrases.iter().map(Vec::len).sum::<usize>(),
             audio.len() / FRAME * FRAME
         );
+    }
+
+    #[test]
+    fn has_speech_rejects_silence_and_steady_hum_but_keeps_quiet_and_real_speech() {
+        assert!(!has_speech(&[], 16_000));
+        assert!(!has_speech(&vec![0.0; 48_000], 48_000));
+        assert!(!has_speech(&hush(1.0, 0.001), 16_000));
+        assert!(!has_speech(&hush(1.0, 0.008), 16_000));
+        // Quiet speech (~0.008 RMS) over a quiet room floor (0.001).
+        let quiet_speech = [hush(0.3, 0.001), hush(0.4, 0.008), hush(0.3, 0.001)].concat();
+        assert!(has_speech(&quiet_speech, 16_000));
+        // Speech with no leading silence at all.
+        assert!(has_speech(&tone(0.5), 16_000));
+        let fixture =
+            crate::clip::Clip::from_wav_bytes(include_bytes!("../tests/fixtures/hello.wav"))
+                .unwrap();
+        let floats: Vec<f32> = fixture
+            .samples
+            .iter()
+            .map(|&s| s as f32 / 32768.0)
+            .collect();
+        assert!(has_speech(&floats, fixture.sample_rate));
     }
 }

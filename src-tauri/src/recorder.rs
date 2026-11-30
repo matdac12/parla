@@ -65,6 +65,16 @@ impl RecoveryAudio {
             .get()
             .map_or(self.raw.is_empty(), |clip| clip.samples.is_empty())
     }
+    /// Checks raw device audio directly (no resampling) when available.
+    pub fn has_speech(&self) -> bool {
+        if !self.raw.is_empty() {
+            return crate::segment::has_speech(&self.raw, self.rate);
+        }
+        self.clip.get().is_some_and(|clip| {
+            let samples: Vec<f32> = clip.samples.iter().map(|&s| s as f32 / 32768.0).collect();
+            crate::segment::has_speech(&samples, clip.sample_rate)
+        })
+    }
     pub fn clip(&self) -> &Clip {
         self.clip.get_or_init(|| {
             Clip::new(
@@ -233,7 +243,7 @@ impl Default for Shared {
 enum Command {
     Start {
         generation: u64,
-        ack: Sender<()>,
+        ack: Sender<Result<(), String>>,
     },
     Stop {
         generation: u64,
@@ -322,11 +332,14 @@ impl Recorder {
                 ack: ack_tx,
             })
             .map_err(|_| anyhow!("audio thread is not running"))?;
-        ack_rx
-            .recv_timeout(WORKER_TIMEOUT)
-            .map_err(|_| anyhow!("timed out starting the recording"))?;
-        control.active = true;
-        Ok(())
+        match ack_rx.recv_timeout(WORKER_TIMEOUT) {
+            Ok(Ok(())) => {
+                control.active = true;
+                Ok(())
+            }
+            Ok(Err(message)) => Err(anyhow!(message)),
+            Err(_) => Err(anyhow!("timed out starting the recording")),
+        }
     }
 
     /// Ends the recording and returns what was captured, resampled to 16 kHz
@@ -527,17 +540,29 @@ fn audio_thread(
         };
         match received {
             Ok(Command::Start { generation, ack }) => {
-                if idle.paused {
+                let ready = if idle.paused {
                     idle.paused = false;
-                    resume_session(&shared, &mut session, &mut capture, &mut scratch);
+                    resume_session(&shared, &mut session, &mut capture, &mut scratch)
+                } else if session.is_none() || stream_lost(&shared) {
+                    reopen_session(&shared, &mut session, &mut capture)
+                } else {
+                    Ok(())
+                };
+                match ready {
+                    Ok(()) => {
+                        start_capture(
+                            session.as_mut().map(|session| &mut session.consumer),
+                            &mut scratch,
+                            &mut capture,
+                            generation,
+                        );
+                        let _ = ack.send(Ok(()));
+                    }
+                    Err(error) => {
+                        log_error!("microphone: start failed: {error}");
+                        let _ = ack.send(Err(error));
+                    }
                 }
-                start_capture(
-                    session.as_mut().map(|session| &mut session.consumer),
-                    &mut scratch,
-                    &mut capture,
-                    generation,
-                );
-                let _ = ack.send(());
             }
             Ok(Command::Stop { generation, reply }) => {
                 // Drain anything that arrived since the top of the loop, then
@@ -641,20 +666,21 @@ fn resume_session(
     session: &mut Option<OpenSession>,
     capture: &mut Capture,
     scratch: &mut [f32],
-) {
+) -> Result<(), String> {
     let started = Instant::now();
     if device_needs_reopen(shared, session.as_ref()) {
-        match reopen_session(shared, session, capture) {
+        let result = reopen_session(shared, session, capture);
+        match &result {
             Ok(()) => eprintln!(
                 "microphone: input changed while paused; reopened in {:.1} ms",
                 started.elapsed().as_secs_f64() * 1e3
             ),
-            Err(error) => eprintln!("microphone: reopen at resume failed: {error}"),
+            Err(error) => log_error!("microphone: reopen at resume failed: {error}"),
         }
-        return;
+        return result;
     }
     let Some(open) = session.as_mut() else {
-        return;
+        return reopen_session(shared, session, capture);
     };
     discard_buffered(&mut open.consumer, scratch, capture);
     shared
@@ -663,15 +689,17 @@ fn resume_session(
     if let Err(error) = open.stream.play() {
         shared.resume_at.store(0, Ordering::Release);
         eprintln!("microphone: resume failed ({error}); reopening");
-        if let Err(error) = reopen_session(shared, session, capture) {
-            eprintln!("microphone: reopen at resume failed: {error}");
+        let result = reopen_session(shared, session, capture);
+        if let Err(error) = &result {
+            log_error!("microphone: reopen at resume failed: {error}");
         }
-        return;
+        return result;
     }
     eprintln!(
         "microphone: resumed in {:.2} ms",
         started.elapsed().as_secs_f64() * 1e3
     );
+    Ok(())
 }
 
 /// Drops whatever the ring and the pre-roll hold: after a pause it predates
@@ -1256,6 +1284,32 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         ready_tx.send(Ok(())).unwrap();
         assert_eq!(await_open(ready_rx, Duration::from_millis(50)), Ok(()));
+    }
+
+    #[test]
+    fn start_propagates_worker_resume_failure_and_leaves_recorder_inactive() {
+        let shared = Arc::new(Shared::default());
+        shared.open.store(true, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            while let Ok(command) = rx.recv() {
+                match command {
+                    Command::Start { ack, .. } => {
+                        let _ = ack.send(Err("device disconnected".into()));
+                    }
+                    Command::Shutdown => break,
+                    _ => {}
+                }
+            }
+        });
+        let recorder = Recorder {
+            shared,
+            commands: tx,
+            worker: Some(worker),
+        };
+        let error = recorder.start().unwrap_err();
+        assert!(error.to_string().contains("device disconnected"), "{error}");
+        assert!(!recorder.is_recording());
     }
 
     #[test]

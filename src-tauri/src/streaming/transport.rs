@@ -10,6 +10,8 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use std::{
+    future::Future,
+    net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -17,16 +19,19 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    net::TcpStream,
     sync::mpsc,
     time::{timeout, Instant},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    client_async_tls_with_config,
     tungstenite::{
         client::IntoClientRequest,
+        handshake::client::Request,
         http::HeaderValue,
         protocol::{Message, WebSocketConfig},
     },
+    MaybeTlsStream, WebSocketStream,
 };
 
 #[derive(Default, Clone)]
@@ -163,13 +168,32 @@ pub async fn transcribe(
         .read_buffer_size(16 * 1024)
         .max_message_size(Some(1024 * 1024))
         .max_frame_size(Some(1024 * 1024));
-    let (mut socket, _) = timeout(
+    let host = request
+        .uri()
+        .host()
+        .map(strip_ip_brackets)
+        .ok_or_else(network)?
+        .to_owned();
+    let mut socket = match timeout(
         SETUP_TIMEOUT,
-        connect_async_with_config(request, Some(limits), true),
+        connect_websocket(
+            request,
+            limits,
+            |host| async move { crate::dns::resolve_host(&host).await },
+            crate::dns::refresh,
+        ),
     )
     .await
-    .map_err(|_| ProviderError::Timeout)?
-    .map_err(|_| network())?;
+    {
+        Ok(Ok(socket)) => socket,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            // A black-holed cached IP times out instead of refusing TCP; refresh
+            // in the background so the next dictation gets fresh addresses.
+            crate::dns::refresh(&host);
+            return Err(ProviderError::Timeout);
+        }
+    };
     if let Some(setup) = config.setup() {
         timeout(WRITE_TIMEOUT, socket.send(setup))
             .await
@@ -261,6 +285,67 @@ pub async fn transcribe(
             }
         }
     }
+}
+
+fn strip_ip_brackets(host: &str) -> &str {
+    host.trim_start_matches('[').trim_end_matches(']')
+}
+
+/// Connects TCP using cached addresses from `resolve`, then performs TLS
+/// (SNI verified against the request's host) and the WebSocket handshake.
+async fn connect_websocket<F, Fut>(
+    request: Request,
+    limits: WebSocketConfig,
+    resolve: F,
+    on_connect_failed: impl Fn(&str),
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, ProviderError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<Vec<IpAddr>, String>>,
+{
+    let uri = request.uri();
+    let host = uri
+        .host()
+        .map(strip_ip_brackets)
+        .ok_or_else(network)?
+        .to_owned();
+    let port = uri.port_u16().unwrap_or_else(|| {
+        if uri.scheme_str() == Some("wss") {
+            443
+        } else {
+            80
+        }
+    });
+    let addrs = resolve(host.clone()).await.map_err(|_| network())?;
+    if addrs.is_empty() {
+        return Err(network());
+    }
+    let count = addrs.len();
+    let mut connected = None;
+    for (index, ip) in addrs.into_iter().enumerate() {
+        let addr = SocketAddr::new(ip, port);
+        let attempt = if index + 1 < count {
+            timeout(Duration::from_secs(2), TcpStream::connect(addr))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        } else {
+            TcpStream::connect(addr).await.ok()
+        };
+        if let Some(stream) = attempt {
+            connected = Some(stream);
+            break;
+        }
+    }
+    let Some(tcp) = connected else {
+        on_connect_failed(&host);
+        return Err(network());
+    };
+    let _ = tcp.set_nodelay(true);
+    client_async_tls_with_config(request, tcp, Some(limits), None)
+        .await
+        .map(|(socket, _)| socket)
+        .map_err(|_| network())
 }
 
 fn network() -> ProviderError {
@@ -500,6 +585,57 @@ mod tests {
             Err(ProviderError::Timeout)
         ));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn websocket_connects_through_cached_dns_and_refreshes_on_connect_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(tcp).await.unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"transcript.created"}"#.into()))
+                .await
+                .unwrap();
+        });
+        let request = format!("ws://api.example:{port}/v1/stt")
+            .into_client_request()
+            .unwrap();
+        let refreshed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let refreshed_ok = refreshed.clone();
+        let mut socket = connect_websocket(
+            request,
+            WebSocketConfig::default(),
+            |host| async move {
+                assert_eq!(host, "api.example");
+                Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+            },
+            move |host| refreshed_ok.lock().unwrap().push(host.to_owned()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+        assert!(refreshed.lock().unwrap().is_empty());
+        server.await.unwrap();
+
+        // A refused address triggers a DNS refresh for the hostname.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let request = format!("ws://api.example:{dead_port}/v1/stt")
+            .into_client_request()
+            .unwrap();
+        let refreshed_fail = refreshed.clone();
+        let result = connect_websocket(
+            request,
+            WebSocketConfig::default(),
+            |_| async { Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]) },
+            move |host| refreshed_fail.lock().unwrap().push(host.to_owned()),
+        )
+        .await;
+        assert!(matches!(result, Err(ProviderError::Network(_))));
+        assert_eq!(*refreshed.lock().unwrap(), vec!["api.example"]);
     }
 }
 

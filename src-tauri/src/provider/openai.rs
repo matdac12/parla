@@ -113,7 +113,9 @@ pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
     Client::builder()
         .dns_resolver(crate::dns::resolver())
         .connect_timeout(CONNECT_TIMEOUT)
-        .pool_idle_timeout(Duration::from_secs(90))
+        // Edge proxies often drop idle keep-alive sockets around 60 s; expire
+        // pooled sockets sooner so we do not write into a dead connection.
+        .pool_idle_timeout(Duration::from_secs(45))
         .tcp_keepalive(Duration::from_secs(30))
 }
 

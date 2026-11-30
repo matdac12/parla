@@ -228,8 +228,12 @@ fn invalid(message: &str) -> ProviderError {
     ProviderError::Other(message.into())
 }
 fn final_text(text: &str) -> Result<Event, ProviderError> {
-    if text.trim().is_empty() || text.len() > 64000 {
-        Err(invalid("Live transcription returned no usable final text"))
+    if text.len() > 64000 {
+        Err(invalid("Live transcript is too large"))
+    } else if text.trim().is_empty() {
+        // A clean empty completion lets the caller distinguish a silent hold
+        // from a failed or truncated live session.
+        Ok(Event::Final(String::new()))
     } else {
         Ok(Event::Final(text.to_owned()))
     }
@@ -270,12 +274,22 @@ mod tests {
     }
 
     #[test]
-    fn xai_never_delivers_an_unfinalized_tail_or_empty_result() {
+    fn xai_never_delivers_an_unfinalized_tail_and_marks_clean_empty_finals() {
         let mut state = Transcript::new(Provider::Xai);
         state.apply(&json!({"type":"transcript.partial","start":0,"duration":2,"text":"unfinished","is_final":false})).unwrap();
         assert!(state.apply(&json!({"type":"transcript.done"})).is_err());
+        let mut silent_xai = Transcript::new(Provider::Xai);
+        assert!(matches!(
+            silent_xai.apply(&json!({"type":"transcript.done","duration":1.0})).unwrap(),
+            Event::Final(text) if text.is_empty()
+        ));
         let mut empty = Transcript::new(Provider::OpenAi);
-        assert!(empty.apply(&json!({"type":"conversation.item.input_audio_transcription.completed","transcript":""})).is_err());
+        assert!(matches!(
+            empty
+                .apply(&json!({"type":"conversation.item.input_audio_transcription.completed","transcript":""}))
+                .unwrap(),
+            Event::Final(text) if text.is_empty()
+        ));
     }
 
     #[test]
