@@ -261,6 +261,24 @@ await check("vocabulary edits save and unsafe entries are rejected", async () =>
   await settle();
   assert(savedSettings.vocabulary[0] === "Example product", "Unsafe vocabulary was submitted");
   assert(document.getElementById("status").classList.contains("status-error"), "Validation error missing");
+  // Restore valid vocabulary before testing word replacements.
+  vocabulary.value = "Example product";
+  vocabulary.dispatchEvent(new Event("input"));
+  document.getElementById("add-replacement").click();
+  const row = document.querySelector("#replacements .replacement-row");
+  const from = row.querySelector(".replacement-from");
+  const to = row.querySelector(".replacement-to");
+  from.value = "j galileo";
+  from.dispatchEvent(new Event("input"));
+  // Half-filled replacement must be rejected before IPC.
+  document.getElementById("settings-form").requestSubmit();
+  await settle();
+  assert(document.getElementById("status").classList.contains("status-error"), "Half-filled replacement should fail");
+  to.value = "jGalileo";
+  to.dispatchEvent(new Event("input"));
+  document.getElementById("settings-form").requestSubmit();
+  await settle();
+  assert(savedSettings.replacements.length === 1 && savedSettings.replacements[0].to === "jGalileo", "Replacement did not save");
 });
 // Start with Windows (PARLA-52) and Run setup again (PARLA-100).
 await check("Start with Windows applies at once and a Startup shortcut locks it", async () => {

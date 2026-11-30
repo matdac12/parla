@@ -72,6 +72,14 @@
 .password-row input,
 .hotkey-row input { flex: 1; }
 
+.replacement-list { display: flex; flex-direction: column; gap: 0.45rem; }
+.replacement-list:empty { display: none; }
+.replacement-row { display: flex; gap: 0.45rem; align-items: center; }
+.replacement-row input { flex: 1; min-width: 0; }
+.replacement-arrow { color: var(--text-3); user-select: none; }
+.replacement-remove { padding: 0.45rem 0.65rem; line-height: 1; }
+.replacement-add { margin-top: 0.5rem; }
+
 button.capturing { background: var(--warning); color: #fff; border-color: var(--warning); }
 
 .progress { height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin: 0.6rem 0; }

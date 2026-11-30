@@ -85,6 +85,12 @@ export function fullDate(ms: number): string {
   return fullFormat.format(ms);
 }
 
+/** One deterministic word/phrase replacement rule (`from` heard -> `to` pasted). */
+export interface Replacement {
+  from: string;
+  to: string;
+}
+
 /** `get_settings` / `save_settings`. Saves send back the whole object. */
 export interface Settings {
   active_provider: string;
@@ -95,6 +101,7 @@ export interface Settings {
   streaming_enabled: boolean;
   live_captions: boolean;
   vocabulary: string[];
+  replacements: Replacement[];
   local_model: string;
   dim_other_audio: boolean;
   dim_audio_level: number;

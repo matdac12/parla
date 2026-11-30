@@ -1020,6 +1020,9 @@ fn transcribe_and_paste(
             "Provider returned an empty transcript".into(),
         ));
     }
+    if !settings.replacements.is_empty() {
+        record.text = crate::replace::apply(&record.text, &settings.replacements);
+    }
     let delivery = paste(
         &record.text,
         Duration::from_millis(settings.restore_delay_ms),
@@ -1922,5 +1925,39 @@ mod pipeline_tests {
         .is_err());
         assert_eq!(record.text, "Hello");
         assert!(record.pasted.is_none());
+    }
+
+    #[test]
+    fn word_replacements_apply_before_paste_and_update_history_text() {
+        let settings = Settings {
+            replacements: vec![
+                crate::settings::Replacement {
+                    from: "j galileo".into(),
+                    to: "jGalileo".into(),
+                },
+                crate::settings::Replacement {
+                    from: "o-marky".into(),
+                    to: "omarchy".into(),
+                },
+            ],
+            ..Settings::default()
+        };
+        let mut record = DictationRecord::new(SystemTime::now(), "fake");
+        let mut pasted = Vec::new();
+        transcribe_and_paste(
+            &FakeProvider(Ok("Controlla J Galileo su o-marky.".into())),
+            &crate::clip::Clip::new(vec![1; 160]),
+            &settings,
+            Instant::now(),
+            &mut record,
+            None,
+            |text, _| {
+                pasted.push(text.to_owned());
+                Ok(Delivery::Pasted(Instant::now()))
+            },
+        )
+        .unwrap();
+        assert_eq!(pasted, ["Controlla jGalileo su omarchy."]);
+        assert_eq!(record.text, "Controlla jGalileo su omarchy.");
     }
 }

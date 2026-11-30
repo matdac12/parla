@@ -86,7 +86,7 @@ once.
 Settings are split into **Transcription** (provider, keys, models, local
 model), **Dictation & hotkey** (shortcut, the **Command mode** card, live
 transcription and captions), **Other audio** ([dimming](#dimming-other-audio)),
-**Vocabulary** and **Clipboard** (auto-send, Safety Net, restore delay). A **Startup
+**Vocabulary** (recognition hints and local word replacements) and **Clipboard** (auto-send, Safety Net, restore delay). A **Startup
 and setup** card at the end of **Dictation & hotkey** holds
 [Start with Windows](#start-with-windows) and **Run setup again**. Switching
 provider or local model applies at once. Other edits show a **Save** bar at the

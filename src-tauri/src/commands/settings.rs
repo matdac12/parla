@@ -276,6 +276,7 @@ fn save_with(
     apply: impl FnOnce(&Settings) -> Result<(), String>,
 ) -> Result<SaveResult, String> {
     settings::validate_vocabulary(&requested.vocabulary)?;
+    settings::validate_replacements(&requested.replacements)?;
     settings::command_chord(&requested)?;
     let previous = shared.read().map_err(|_| "Settings lock poisoned")?.clone();
     persist(&requested)?;

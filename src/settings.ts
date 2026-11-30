@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import "./theme.css";
 import "./settings.css";
 import { mountUpdates } from "./updates";
-import { engineStatus, formatSize, setStatusLine, type LocalModelStatus, type ProviderInfo, type Settings } from "./records";
+import { engineStatus, formatSize, setStatusLine, type LocalModelStatus, type ProviderInfo, type Replacement, type Settings } from "./records";
 import { openStartupFolder, readAutostart, renderAutostart, writeAutostart, type AutostartStatus } from "./autostart";
 
 interface SaveResult {
@@ -96,6 +96,8 @@ const els = {
   safetyNet: byId<HTMLInputElement>("safety-net"),
   streaming: byId<HTMLInputElement>("streaming-enabled"),
   vocabulary: byId<HTMLTextAreaElement>("vocabulary"),
+  replacements: byId<HTMLDivElement>("replacements"),
+  addReplacement: byId<HTMLButtonElement>("add-replacement"),
   liveCaptions: byId<HTMLInputElement>("live-captions"),
   dimAudio: byId<HTMLInputElement>("dim-audio"),
   dimLevel: byId<HTMLInputElement>("dim-level"),
@@ -811,6 +813,26 @@ async function save(): Promise<void> {
     setStatus("Use up to 100 entries of 1-50 characters, without control characters or angle brackets.", "error");
     return;
   }
+  const replacements = readReplacementsFromDom();
+  if (replacements.length > 200) {
+    setStatus("Use up to 200 word replacements.", "error");
+    return;
+  }
+  for (const rule of replacements) {
+    if (!rule.from || !rule.to) {
+      setStatus("Each word replacement needs both a heard phrase and a replacement.", "error");
+      return;
+    }
+    if ([...rule.from].length > 80 || /[\x00-\x1f\x7f-\x9f]/u.test(rule.from)) {
+      setStatus("Each heard phrase must contain 1-80 characters without control characters.", "error");
+      return;
+    }
+    if ([...rule.to].length > 200 || /[\x00-\x1f\x7f-\x9f]/u.test(rule.to)) {
+      setStatus("Each replacement must contain 1-200 characters without control characters.", "error");
+      return;
+    }
+  }
+  settings.replacements = replacements;
   settings.restore_delay_ms = delay;
   // Snapshot exactly what is submitted. Edits made while the save is in flight
   // are not part of it, so they stay "unsaved" instead of being marked persisted.
@@ -822,6 +844,7 @@ async function save(): Promise<void> {
   try {
     const result = await invoke<SaveResult>("save_settings", { settings: submitted });
     state.baseline = JSON.stringify(submitted);
+    renderReplacements(submitted.replacements);
     if (result.warning) {
       setStatus(result.warning, "warning");
     } else {
@@ -862,6 +885,8 @@ async function onSettingsChanged(): Promise<void> {
   } catch {
     return;
   }
+  saved.vocabulary ??= [];
+  saved.replacements ??= [];
   const form = state.settings as unknown as Record<string, unknown>;
   const baseline = JSON.parse(state.baseline) as Record<string, unknown>;
   const touched = new Set(Object.keys(form).filter((key) => JSON.stringify(form[key]) !== JSON.stringify(baseline[key])));
@@ -875,7 +900,8 @@ async function onSettingsChanged(): Promise<void> {
     [els.commandHotkey, "command"], [els.commandModel, "command"],
   ] as const;
   const typed = texts.map(([input]) => input.value);
-  fillForm(state.settings);
+  const keepReplacements = touched.has("replacements");
+  fillForm(state.settings, !keepReplacements);
   texts.forEach(([input, key], index) => {
     if (touched.has(key)) input.value = typed[index];
   });
@@ -889,7 +915,69 @@ async function onSettingsChanged(): Promise<void> {
   await refreshParakeetStatus?.();
 }
 
-function fillForm(settings: Settings): void {
+function readReplacementsFromDom(): Replacement[] {
+  const rules: Replacement[] = [];
+  for (const row of els.replacements.querySelectorAll<HTMLDivElement>(".replacement-row")) {
+    const from = row.querySelector<HTMLInputElement>(".replacement-from")?.value.trim() ?? "";
+    const to = row.querySelector<HTMLInputElement>(".replacement-to")?.value.trim() ?? "";
+    if (!from && !to) continue;
+    rules.push({ from, to });
+  }
+  return rules;
+}
+
+function syncReplacements(): void {
+  if (!state.settings) return;
+  state.settings.replacements = readReplacementsFromDom();
+  updateDirty();
+}
+
+function buildReplacementRow(rule: Replacement): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "replacement-row";
+
+  const from = document.createElement("input");
+  from.type = "text";
+  from.className = "replacement-from";
+  from.autocomplete = "off";
+  from.spellcheck = false;
+  from.placeholder = "Heard (e.g. j galileo)";
+  from.setAttribute("aria-label", "Heard phrase");
+  from.value = rule.from;
+  from.addEventListener("input", syncReplacements);
+
+  const arrow = textEl("span", "→", "replacement-arrow");
+  arrow.setAttribute("aria-hidden", "true");
+
+  const to = document.createElement("input");
+  to.type = "text";
+  to.className = "replacement-to";
+  to.autocomplete = "off";
+  to.spellcheck = false;
+  to.placeholder = "Paste as (e.g. jGalileo)";
+  to.setAttribute("aria-label", "Replacement text");
+  to.value = rule.to;
+  to.addEventListener("input", syncReplacements);
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "secondary replacement-remove";
+  remove.textContent = "×";
+  remove.setAttribute("aria-label", "Remove replacement");
+  remove.addEventListener("click", () => {
+    row.remove();
+    syncReplacements();
+  });
+
+  row.append(from, arrow, to, remove);
+  return row;
+}
+
+function renderReplacements(rules: Replacement[]): void {
+  els.replacements.replaceChildren(...rules.map(buildReplacementRow));
+}
+
+function fillForm(settings: Settings, updateReplacements = true): void {
   els.hotkey.value = settings.hotkey;
   els.delay.value = String(settings.restore_delay_ms);
   els.autoSend.checked = settings.auto_send;
@@ -900,6 +988,9 @@ function fillForm(settings: Settings): void {
   els.dimLevel.value = String(settings.dim_audio_level);
   els.dimLevel.disabled = !settings.dim_other_audio;
   els.vocabulary.value = settings.vocabulary.join("\n");
+  if (updateReplacements) {
+    renderReplacements(settings.replacements);
+  }
   els.commandEnabled.checked = settings.command.enabled;
   els.commandHotkey.value = settings.command.hotkey;
   els.commandModel.value = settings.command.model || DEFAULT_COMMAND_MODEL;
@@ -912,6 +1003,11 @@ function wireForm(): void {
     if (!state.settings) return;
     state.settings.vocabulary = els.vocabulary.value.split("\n").map(term => term.trim()).filter(Boolean);
     updateDirty();
+  });
+  els.addReplacement.addEventListener("click", () => {
+    const row = buildReplacementRow({ from: "", to: "" });
+    els.replacements.append(row);
+    row.querySelector<HTMLInputElement>(".replacement-from")?.focus();
   });
   els.hotkey.addEventListener("input", () => {
     if (!state.settings) return;
@@ -1053,6 +1149,7 @@ async function main(): Promise<void> {
       invoke<ProviderInfo[]>("list_providers"),
     ]);
     settings.vocabulary ??= [];
+    settings.replacements ??= [];
     state.settings = settings;
     state.providers = providers;
     fillForm(settings);

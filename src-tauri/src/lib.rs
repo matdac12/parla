@@ -20,6 +20,7 @@ mod overlay;
 mod pricing;
 pub mod provider;
 pub mod recorder;
+pub mod replace;
 pub mod segment;
 pub mod settings;
 pub mod setup;

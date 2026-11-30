@@ -304,6 +304,14 @@
                 <p id="vocabulary-hint" class="hint">One term per line, up to 100 terms of 50 characters. Optional recognition hints for supported cloud models. Italian and English are recognized automatically; hints do not rewrite your transcript.</p>
               </div>
             </section>
+            <section class="card">
+              <h2>Word replacements</h2>
+              <div class="field">
+                <div id="replacements" class="replacement-list" aria-describedby="replacements-hint"></div>
+                <button type="button" id="add-replacement" class="secondary replacement-add">+ Add replacement</button>
+                <p id="replacements-hint" class="hint">Fixes recurring mishearings right before pasting (for example, <code>j galileo</code> → <code>jGalileo</code>). Case-insensitive, whole words only, runs locally with no delay.</p>
+              </div>
+            </section>
           </section>
 
           <section class="page" id="page-clipboard" aria-labelledby="clipboard-title" hidden>

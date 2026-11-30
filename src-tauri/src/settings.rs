@@ -22,6 +22,9 @@ pub struct Settings {
     pub streaming_enabled: bool,
     pub live_captions: bool,
     pub vocabulary: Vec<String>,
+    /// Deterministic word/phrase replacements applied locally right before
+    /// pasting (PARLA-112). Never sent to an LLM.
+    pub replacements: Vec<Replacement>,
     /// Which Parakeet export the local provider runs. Missing means v3.
     pub local_model: LocalModel,
     /// Lower other apps' audio (music) while dictating (PARLA-42).
@@ -31,6 +34,13 @@ pub struct Settings {
     /// Command mode (PARLA-61), off by default and the only LLM path (ADR-0001).
     pub command: CommandSettings,
     pub providers: BTreeMap<String, serde_json::Value>,
+}
+
+/// One deterministic replacement rule (`from` heard -> `to` pasted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replacement {
+    pub from: String,
+    pub to: String,
 }
 
 /// The `command` section, edited in the Settings "Command mode" card.
@@ -107,6 +117,7 @@ impl Default for Settings {
             streaming_enabled: true,
             live_captions: true,
             vocabulary: Vec::new(),
+            replacements: Vec::new(),
             local_model: LocalModel::default(),
             dim_other_audio: true,
             dim_audio_level: crate::dim::DEFAULT_LEVEL_PERCENT,
@@ -306,6 +317,31 @@ pub fn validate_vocabulary(terms: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Bounds and sanitizes local word replacements. Never echo user entries in errors.
+pub fn validate_replacements(rules: &[Replacement]) -> Result<(), String> {
+    if rules.len() > 200 {
+        return Err("Word replacements support at most 200 entries".into());
+    }
+    for rule in rules {
+        let from = rule.from.trim();
+        let to = rule.to.trim();
+        if from.is_empty() || to.is_empty() {
+            return Err("Each word replacement needs both a heard phrase and a replacement".into());
+        }
+        if from.chars().count() > 80 || from.chars().any(char::is_control) {
+            return Err(
+                "Each heard phrase must contain 1-80 characters without control characters".into(),
+            );
+        }
+        if to.chars().count() > 200 || to.chars().any(char::is_control) {
+            return Err(
+                "Each replacement must contain 1-200 characters without control characters".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod validation_tests {
     use super::*;
@@ -317,5 +353,23 @@ mod validation_tests {
         assert!(validate_vocabulary(&vec!["term".into(); 101]).is_err());
         assert!(validate_vocabulary(&["x".repeat(51)]).is_err());
         assert!(validate_vocabulary(&["è".repeat(50), "API & tools".into()]).is_ok());
+    }
+
+    #[test]
+    fn replacements_reject_empty_oversized_and_control_characters() {
+        let r = |from: &str, to: &str| Replacement {
+            from: from.into(),
+            to: to.into(),
+        };
+        assert!(validate_replacements(&[r("", "jGalileo")]).is_err());
+        assert!(validate_replacements(&[r("j galileo", " ")]).is_err());
+        assert!(validate_replacements(&[r("a\nb", "ok")]).is_err());
+        assert!(validate_replacements(&[r("ok", "a\tb")]).is_err());
+        assert!(validate_replacements(&[r(&"x".repeat(81), "ok")]).is_err());
+        assert!(validate_replacements(&[r("ok", &"x".repeat(201))]).is_err());
+        assert!(validate_replacements(&vec![r("a", "b"); 201]).is_err());
+        assert!(
+            validate_replacements(&[r("j. galileo", "jGalileo"), r("o-marky", "omarchy")]).is_ok()
+        );
     }
 }
