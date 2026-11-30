@@ -24,7 +24,7 @@ use tauri::Manager;
 pub(crate) const MIN_HOLD: Duration = Duration::from_millis(300);
 /// A hold that outlasts this ends as if released. The run still pastes; a
 /// failed one notes the cap in its error.
-const HOLD_CAP: Duration = Duration::from_secs(120);
+pub(crate) const HOLD_CAP: Duration = Duration::from_secs(180);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
@@ -1115,7 +1115,7 @@ mod pipeline_tests {
     #[test]
     fn a_capped_hold_that_pasted_is_a_success_and_retry_needs_this_runs_clip() {
         use crate::overlay::Ending;
-        let cap = || Some("hold exceeded 120 s".to_string());
+        let cap = || Some("hold exceeded 180 s".to_string());
         // The cap ended the hold but the transcript pasted: a plain success,
         // with no error row the app window would offer to retry (PARLA-51).
         assert_eq!(
@@ -1131,7 +1131,7 @@ mod pipeline_tests {
             dictation_ending(cap(), Err(ProviderError::Timeout), true),
             (
                 Ending::Failed { retry: true },
-                Some(format!("hold exceeded 120 s; {}", ProviderError::Timeout))
+                Some(format!("hold exceeded 180 s; {}", ProviderError::Timeout))
             )
         );
         // No clip saved (the microphone failed): Retry would re-run an older one.

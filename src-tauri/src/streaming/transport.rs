@@ -241,7 +241,8 @@ pub async fn transcribe(
         }
         // The sleep is dormant during recording. Once released, its fixed
         // deadline cannot be extended by pings or other non-final messages.
-        let deadline = final_deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(150));
+        let deadline = final_deadline
+            .unwrap_or_else(|| Instant::now() + crate::flow::HOLD_CAP + Duration::from_secs(30));
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => return Err(ProviderError::Timeout),
             packet = audio.recv(), if final_deadline.is_none() => {

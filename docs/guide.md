@@ -256,7 +256,7 @@ starts a recording. A shortcut with only one modifier (say `Ctrl+F9`) has no
 hold mode: tap to start, tap to stop.
 
 While transcribing, new presses are ignored; nothing is queued. If no stop
-arrives within 120 seconds of capture starting, Parla stops and transcribes the
+arrives within 180 seconds of capture starting, Parla stops and transcribes the
 clip anyway; if that pastes, it counts as a normal success. Before pasting,
 Parla saves any nonempty text clipboard; after the paste and a delay it
 restores that text (best effort). The transcript is raw: no
@@ -502,7 +502,7 @@ OpenAI key: the same `providers.openai.api_key` dictation uses, with
   instruction is transcribed and the reply is awaited. No Card opens: a
   late reply is discarded. While waiting for the reply the pill goes away at
   once; while transcribing, as soon as the transcription stops.
-- A hold that reaches the 120 s cap fails without asking the LLM; the
+- A hold that reaches the 180 s cap fails without asking the LLM; the
   instruction is still recorded.
 - Each run is a `kind: "command"` row in history: the instruction (`text`),
   `outcome` (`shown`, `opened`, `created`, `failed` or `cancelled`; `pasted`
@@ -521,7 +521,7 @@ OpenAI key: the same `providers.openai.api_key` dictation uses, with
   replaced`). A cancel while you are still holding leaves no row.
 - The dictation safeguards apply: a hold under 300 ms does nothing, any other
   key during the hold cancels it (so Ctrl+Shift+T, N, V or Esc reach your app
-  as usual), and the hold stops after 120 s. A mouse button still down at
+  as usual), and the hold stops after 180 s. A mouse button still down at
   300 ms (a Ctrl+Shift+drag) ends the hold too, with no run. Recording
   starts at key-down, but the pill appears and other audio is dimmed only
   once the hold passes 300 ms, and only from then does **Esc** cancel (and
