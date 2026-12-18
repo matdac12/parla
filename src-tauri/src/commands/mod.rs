@@ -1,5 +1,6 @@
 pub mod app;
 pub mod card;
+pub mod draw;
 pub mod failure;
 pub mod history;
 pub mod models;

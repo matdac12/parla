@@ -182,6 +182,68 @@ body {
 .pill[data-mode="command"] .retry {
   display: none;
 }
+/* Draw mode (PARLA-115): red while recording and transcribing, and while
+   recording it shows the elapsed time, Next and ✕, which take clicks. */
+.pill[data-mode="draw"] {
+  box-shadow:
+    0 0 0 1px rgba(255, 82, 82, 0.8),
+    0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.pill[data-mode="draw"] .bar,
+.pill[data-mode="draw"] .dot {
+  background: #ff5c5c;
+}
+.pill[data-mode="draw"] .spinner {
+  border-color: rgba(255, 92, 92, 0.25);
+  border-top-color: #ff5c5c;
+}
+.pill[data-mode="draw"][data-phase="recording"] {
+  width: auto;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+}
+.pill[data-mode="draw"] .bars {
+  width: 44px;
+}
+.pill[data-mode="draw"][data-phase="error"] {
+  width: 40px;
+}
+.pill[data-mode="draw"] .retry {
+  display: none;
+}
+.draw-controls {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+.pill[data-mode="draw"][data-phase="recording"] .draw-controls {
+  display: flex;
+}
+.draw-time {
+  min-width: 30px;
+  color: rgba(255, 255, 255, 0.9);
+  font: 12px/16px "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.draw-button {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: 12px/16px "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.draw-button:has(svg) {
+  padding: 0;
+}
+.draw-button:hover {
+  background: rgba(255, 92, 92, 0.35);
+}
 /* A label beside the check, e.g. "Opened <host>" (PARLA-65). */
 .label {
   display: none;

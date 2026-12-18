@@ -172,6 +172,11 @@ pub fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let mut controller = Controller { phase: Phase::Idle };
             let mut session: Option<(mpsc::Sender<Instant>, Arc<AtomicBool>)> = None;
             for event in receiver {
+                // Draw mode has its own session, beside dictation.
+                if event == HotkeyEvent::Draw {
+                    crate::draw::on_hotkey(&app);
+                    continue;
+                }
                 let before = controller.phase;
                 let now = Instant::now();
                 let action = controller.on_event(event, busy.is_busy(), now);

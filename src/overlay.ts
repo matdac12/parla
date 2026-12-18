@@ -46,8 +46,9 @@ function queueCaption(update: CaptionUpdate): void {
 }
 
 // One small clue for the mode: a dot while the keys are held, a padlock once
-// the recording is locked hands-free. Command mode turns the pill orange.
-type Mode = "hold" | "locked" | "command";
+// the recording is locked hands-free. Command mode turns the pill orange,
+// Draw mode red.
+type Mode = "hold" | "locked" | "command" | "draw";
 const mode = document.createElement("div");
 mode.className = "mode";
 const LOCK = `<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
@@ -58,6 +59,7 @@ const MODE_TITLES: Record<Mode, string> = {
   hold: "Holding",
   locked: "Locked: press Ctrl+Alt to stop, Esc to cancel",
   command: "Command: release when done, Esc to cancel",
+  draw: "Draw: press the Draw hotkey again to copy",
 };
 function setMode(next: Mode): void {
   pill.dataset.mode = next;
@@ -106,7 +108,36 @@ retry.addEventListener("click", () => {
 const label = document.createElement("span");
 label.className = "label";
 
-pill.append(mode, container, spinner, result, label, retry);
+// A Draw session's controls while it records: elapsed time, Next and ✕.
+// They take clicks; the window never takes the focus.
+const draw = document.createElement("div");
+draw.className = "draw-controls";
+const drawTime = document.createElement("span");
+drawTime.className = "draw-time";
+let drawStarted = 0;
+function drawButton(text: string, title: string, command: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "draw-button";
+  button.innerHTML = text;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.addEventListener("click", () => void invoke(command).catch(() => undefined));
+  return button;
+}
+draw.append(
+  drawTime,
+  drawButton("Next", "Next: close this Point", "draw_next"),
+  drawButton(CROSS, "Cancel: copy nothing", "draw_cancel"),
+);
+/** m:ss since the session began; refreshed with each level, so it stops with the meter. */
+function renderDrawTime(): void {
+  const seconds = Math.floor((Date.now() - drawStarted) / 1000);
+  const text = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  if (drawTime.textContent !== text) drawTime.textContent = text;
+}
+
+pill.append(mode, container, draw, spinner, result, label, retry);
 
 const bars: HTMLDivElement[] = [];
 for (let i = 0; i < BARS; i++) {
@@ -134,6 +165,8 @@ function setPhase(nextPhase: string): void {
   if (phase === "recording") {
     history.fill(0);
     render();
+    drawStarted = Date.now();
+    renderDrawTime();
     result.innerHTML = "";
   } else if (phase === "done") {
     result.innerHTML = CHECK;
@@ -160,6 +193,7 @@ void listen<number>("level", (event) => {
   history.shift();
   history.push(Math.min(1, Math.sqrt(event.payload) * 2.2));
   render();
+  if (pill.dataset.mode === "draw") renderDrawTime();
 });
 void listen<Mode>("mode", (event) => setMode(event.payload));
 void listen<string>("label", (event) => {

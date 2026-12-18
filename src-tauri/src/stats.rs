@@ -181,10 +181,13 @@ fn counted_words(record: &DictationRecord) -> Option<u64> {
 /// The (model, mode) pairs a row was billed for. A provider is assumed to bill
 /// when it returned a transcript, even if pasting then failed; a live session
 /// that fell back to batch is billed for both, with the whole clip each. A
-/// command run's instruction is billed like a dictation, but never counted.
+/// command run's instruction and a Draw session's speech are billed like a
+/// dictation, but never counted.
 fn billed_usage(record: &DictationRecord) -> Vec<(String, &'static str)> {
-    if !matches!(record.kind.as_str(), "dictation" | "benchmark" | "command")
-        || record.text.trim().is_empty()
+    if !matches!(
+        record.kind.as_str(),
+        "dictation" | "benchmark" | "command" | "draw"
+    ) || record.text.trim().is_empty()
     {
         return Vec::new();
     }

@@ -30,6 +30,8 @@ const SHOW_DELAY: Duration = Duration::from_millis(250);
 const DONE_HOLD: Duration = Duration::from_millis(750);
 /// Long enough to read the label.
 const LABELLED_HOLD: Duration = Duration::from_millis(1500);
+/// A finished Draw session's "Copied" (PARLA-115).
+const DRAW_HOLD: Duration = Duration::from_secs(2);
 /// A failed dictation keeps its pill (Dismiss and Retry buttons) up for a while.
 const ERROR_HOLD: Duration = Duration::from_secs(10);
 /// A reminder Card's confirmation (PARLA-88): its ring fills over this long,
@@ -90,14 +92,16 @@ fn set_memory_target(window: &tauri::WebviewWindow, low: bool) {
 #[cfg(not(windows))]
 fn set_memory_target(_window: &tauri::WebviewWindow, _low: bool) {}
 
-/// What the pill is recording: a held or locked dictation, or a command run
-/// (orange, so it never looks like dictation). Kept until the next session.
+/// What the pill is recording: a held or locked dictation, a command run
+/// (orange, so it never looks like dictation), or a Draw session (red, with
+/// its timer, Next and ✕). Kept until the next session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PillMode {
     Hold,
     Locked,
     Command,
+    Draw,
 }
 
 pub fn set_mode(app: &tauri::AppHandle, mode: PillMode) {
@@ -177,8 +181,8 @@ impl Size {
     }
 }
 
-fn configure(app: &tauri::AppHandle, captions: bool, generation: u64) {
-    let size = if captions { Size::Captions } else { Size::Pill };
+fn configure(app: &tauri::AppHandle, size: Size, generation: u64) {
+    let captions = size == Size::Captions;
     SESSION_SIZE.store(size as u8, Ordering::Release);
     size.apply(app);
     let _ = app.emit_to(
@@ -237,14 +241,27 @@ pub struct Overlay {
 /// short delay (so brief or cancelled holds never flash it) and streams
 /// microphone levels. `held` is how long they were already down.
 pub fn begin(app: &tauri::AppHandle, captions: bool, held: Duration) -> Overlay {
+    let size = if captions { Size::Captions } else { Size::Pill };
+    start(app, size, held, false)
+}
+
+/// A Draw session's red pill (PARLA-115): shown at once and wide enough for
+/// its timer, Next and ✕, which take clicks. It never takes the focus.
+pub fn begin_draw(app: &tauri::AppHandle) -> Overlay {
+    set_mode(app, PillMode::Draw);
+    start(app, Size::Labelled, SHOW_DELAY, true)
+}
+
+fn start(app: &tauri::AppHandle, size: Size, held: Duration, interactive: bool) -> Overlay {
+    let captions = size == Size::Captions;
     let generation = next_session(app, "closed by the next session");
     let metering = Arc::new(AtomicBool::new(true));
     // Back to normal well before the delayed reveal.
     if let Some(window) = app.get_webview_window(LABEL) {
         set_memory_target(&window, false);
     }
-    configure(app, captions, generation);
-    set_interactive(app, false);
+    configure(app, size, generation);
+    set_interactive(app, interactive);
     let _ = app.emit_to(LABEL, "phase", "recording");
     let flag = metering.clone();
     let handle = app.clone();
@@ -291,7 +308,7 @@ pub fn begin_processing(app: &tauri::AppHandle) -> Overlay {
     set_interactive(app, false);
     // A retry is a dictation, even right after an orange command pill.
     set_mode(app, PillMode::Hold);
-    configure(app, false, generation);
+    configure(app, Size::Pill, generation);
     let overlay = Overlay {
         app: app.clone(),
         generation,
@@ -575,6 +592,8 @@ impl Overlay {
     /// Recording ended; the clip is being transcribed. Shows a spinner.
     pub fn processing(&self) {
         self.metering.store(false, Ordering::Release);
+        // A Draw session's buttons are gone.
+        set_interactive(&self.app, false);
         let _ = reveal(&self.app);
         let _ = self.app.emit_to(LABEL, "phase", "processing");
     }
@@ -628,6 +647,14 @@ impl Overlay {
         Size::Labelled.apply(&self.app);
         let _ = self.app.emit_to(LABEL, "label", label);
         self.settle(true, Some(LABELLED_HOLD));
+    }
+
+    /// A Draw session's end: the check with "Copied" (or "Nothing to copy")
+    /// for about 2 s.
+    pub fn finish_draw(self, label: &str) {
+        Size::Labelled.apply(&self.app);
+        let _ = self.app.emit_to(LABEL, "label", label);
+        self.settle(true, Some(DRAW_HOLD));
     }
 
     /// The check, or the cross, then hides the pill after `hold` (never, for

@@ -11,7 +11,7 @@ use tauri::{Emitter, Manager};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictationRecord {
     pub id: String,
-    /// Row origin in `history.jsonl`: `dictation`, `command`, or `benchmark`
+    /// Row origin in `history.jsonl`: `dictation`, `command`, `draw`, or `benchmark`
     /// on rows from before PARLA-109 removed the benchmark. `#[serde(default)]` keeps older rows loadable.
     #[serde(default = "default_kind")]
     pub kind: String,
@@ -77,6 +77,10 @@ pub struct DictationRecord {
     /// `pasted` for a reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<u64>,
+    /// A Draw session's Shot count. On a draw row `text` is what it copied
+    /// and `pasted` when it was copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shots: Option<u64>,
 }
 
 /// How a command run ended, or that a dictation was shown instead of pasted.
@@ -133,6 +137,7 @@ impl DictationRecord {
             tool: None,
             url: None,
             opened: None,
+            shots: None,
         }
     }
 }
@@ -152,6 +157,10 @@ fn default_kind() -> String {
 
 /// `kind` of a command run's row (PARLA-61). Never counted as a dictation.
 pub const COMMAND_KIND: &str = "command";
+
+/// `kind` of a Draw session's row (PARLA-115). Never counted as a dictation;
+/// its speech is billed like one.
+pub const DRAW_KIND: &str = "draw";
 
 /// Per-stage latencies derived from the monotonic offsets (which are relative
 /// to key-up). A stage is `None` when either endpoint is missing, so partial

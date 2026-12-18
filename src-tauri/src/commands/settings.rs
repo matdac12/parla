@@ -282,6 +282,7 @@ fn save_with(
     persist(&requested)?;
     // Model and effort are read per command run; only the chord needs applying.
     let rebind = previous.hotkey != requested.hotkey
+        || previous.draw_hotkey != requested.draw_hotkey
         || previous.command.enabled != requested.command.enabled
         || previous.command.hotkey != requested.command.hotkey;
     let warning = if rebind {

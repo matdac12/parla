@@ -14,6 +14,8 @@ use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 pub const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+Space";
+/// The Draw hotkey (`settings.draw_hotkey`): it starts and finishes a Draw session.
+pub const DEFAULT_DRAW_SHORTCUT: &str = "Ctrl+Alt+D";
 
 /// True while the microphone is capturing a dictation. Escape cancels (and is
 /// swallowed, so the focused app does not also see it) only during this window.
@@ -107,6 +109,11 @@ struct Registration {
     command_active: bool,
     #[cfg(any(windows, test))]
     command_chord: CommandChord,
+    /// The Draw hotkey, a full accelerator like the dictation shortcut.
+    draw_shortcut: Option<Shortcut>,
+    /// A Draw session runs: only the Draw hotkey counts (PARLA-115).
+    #[cfg(any(windows, test))]
+    draw_active: bool,
     shortcut: Option<Shortcut>,
     hold: HoldState,
 }
@@ -151,14 +158,43 @@ impl Registration {
     /// The shortcut's modifiers, all down and nothing else modified. Left Alt
     /// only, so Italian-layout AltGr (Right Alt + synthetic Ctrl) never counts.
     fn chord_satisfied(&self, shortcut: Shortcut, down: impl Fn(Code) -> bool) -> bool {
-        shortcut.mods.bits().count_ones() >= 2
-            && MODIFIER_PAIRS.into_iter().all(|(left, right, modifier)| {
-                let want = shortcut.mods.contains(modifier);
-                if modifier == Modifiers::ALT {
-                    return want == down(left) && !down(right);
-                }
-                want == (down(left) || down(right))
-            })
+        shortcut.mods.bits().count_ones() >= 2 && exactly_held(shortcut.mods, down)
+    }
+
+    /// The Draw hotkey's press: its key going down (not a key repeat) with
+    /// exactly its modifiers held, left Alt only as for the chord. Runs before
+    /// the key set records this press. Off the Draw key, one compare.
+    fn draw_event(&self, key: Code, pressed: bool) -> Option<HotkeyEvent> {
+        let draw = self.draw_shortcut?;
+        (pressed
+            && key == draw.key
+            && !self.keys.contains(&key)
+            && exactly_held(draw.mods, |code| self.keys.contains(&code)))
+        .then_some(HotkeyEvent::Draw)
+    }
+
+    /// Everything one physical key event emits, in order: the dictation
+    /// hotkey's, the command chord's, then the Draw hotkey's. During a Draw
+    /// session only the Draw hotkey counts; the others are silent.
+    fn hook_events<M: AsRef<[Code]>>(
+        &mut self,
+        key: Code,
+        pressed: bool,
+        was_down: impl FnOnce() -> bool,
+        modifiers: impl FnOnce() -> Option<M>,
+    ) -> [Option<HotkeyEvent>; 5] {
+        let draw = self.draw_event(key, pressed);
+        if self.draw_active {
+            if pressed {
+                self.keys.insert(key);
+            } else {
+                self.keys.remove(&key);
+            }
+            return [draw, None, None, None, None];
+        }
+        let [recovered, raw] = self.sampled_key_event(key, pressed, false, was_down, modifiers);
+        let [dictation, command] = self.chord_event(key, pressed);
+        [recovered, raw, dictation, command, draw]
     }
 
     /// Chord transitions for a physical key event, after `key_event` updated
@@ -386,7 +422,7 @@ impl Hotkey {
         // could otherwise deadlock registration against its own callback.
         self.app
             .run_on_main_thread(move || {
-                let result = replace_shortcut(&app, &state, shortcut);
+                let result = replace_shortcut(&app, &state, shortcut, |state| &mut state.shortcut);
                 let enabled = state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -413,6 +449,37 @@ impl Hotkey {
         }
         #[cfg(not(windows))]
         let _ = chord;
+    }
+
+    /// Binds the Draw hotkey (`parse_draw_hotkey`). Registering it keeps its
+    /// key from the focused app, as for the dictation shortcut; a failure
+    /// keeps the current binding.
+    pub fn set_draw_shortcut(&self, draw: &str, dictation: &str) -> Result<(), String> {
+        let shortcut = parse_draw_hotkey(draw, dictation)?;
+        let app = self.app.clone();
+        let state = self.state.clone();
+        let (reply, response) = mpsc::channel();
+        self.app
+            .run_on_main_thread(move || {
+                let result =
+                    replace_shortcut(&app, &state, shortcut, |state| &mut state.draw_shortcut);
+                let _ = reply.send(result);
+            })
+            .map_err(|e| e.to_string())?;
+        response.recv().map_err(|e| e.to_string())?
+    }
+
+    /// While a Draw session runs, only the Draw hotkey counts.
+    pub fn set_draw_active(&self, active: bool) {
+        #[cfg(windows)]
+        {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .draw_active = active;
+        }
+        #[cfg(not(windows))]
+        let _ = active;
     }
 
     #[cfg(windows)]
@@ -444,14 +511,16 @@ pub(crate) fn update_tooltip(app: &AppHandle, enabled: bool) {
     }
 }
 
+/// Rebinds the dictation shortcut or the Draw hotkey (`slot`).
 fn replace_shortcut(
     app: &AppHandle,
     state: &Mutex<Registration>,
     shortcut: Shortcut,
+    slot: fn(&mut Registration) -> &mut Option<Shortcut>,
 ) -> Result<(), String> {
     let previous = {
         let mut state = state.lock().map_err(|e| e.to_string())?;
-        if state.shortcut == Some(shortcut) {
+        if *slot(&mut state) == Some(shortcut) {
             return Ok(());
         }
         if state.hold.pressed {
@@ -459,7 +528,7 @@ fn replace_shortcut(
         }
         // Pause dispatch during registration; raw physical-key state keeps
         // updating so held keys cannot become repeat-generated new presses.
-        state.shortcut.take()
+        slot(&mut state).take()
     };
     let backend = app.global_shortcut();
     let result = (|| {
@@ -474,7 +543,7 @@ fn replace_shortcut(
         }
         Ok(())
     })();
-    state.lock().map_err(|e| e.to_string())?.shortcut = if result.is_ok() {
+    *slot(&mut *state.lock().map_err(|e| e.to_string())?) = if result.is_ok() {
         Some(shortcut)
     } else {
         previous
@@ -510,6 +579,19 @@ const MODIFIER_PAIRS: [(Code, Code, Modifiers); 4] = [
     (Code::AltLeft, Code::AltRight, Modifiers::ALT),
     (Code::MetaLeft, Code::MetaRight, Modifiers::SUPER),
 ];
+
+/// Each modifier in `mods` down and every other one up. Alt means left Alt,
+/// so Italian-layout AltGr (Right Alt + synthetic Ctrl) never counts.
+#[cfg(any(windows, test))]
+fn exactly_held(mods: Modifiers, down: impl Fn(Code) -> bool) -> bool {
+    MODIFIER_PAIRS.into_iter().all(|(left, right, modifier)| {
+        let want = mods.contains(modifier);
+        if modifier == Modifiers::ALT {
+            return want == down(left) && !down(right);
+        }
+        want == (down(left) || down(right))
+    })
+}
 
 /// Which key of a modifier pair a command chord wants down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -607,6 +689,16 @@ pub fn parse_command_hotkey(command: &str, dictation: &str) -> Result<CommandCho
     Ok(chord)
 }
 
+/// Parses `draw_hotkey`: a full accelerator like the dictation hotkey (main
+/// key plus modifiers), and never that same hotkey.
+pub fn parse_draw_hotkey(draw: &str, dictation: &str) -> Result<Shortcut, String> {
+    let shortcut = parse_shortcut(draw).map_err(|error| format!("Draw hotkey: {error}"))?;
+    if parse_shortcut(dictation).is_ok_and(|dictation| dictation == shortcut) {
+        return Err("The Draw hotkey is the dictation hotkey".into());
+    }
+    Ok(shortcut)
+}
+
 // Virtual-key table adapted from rdev 0.5.3's Windows keycodes.rs (MIT).
 // Copyright (c) 2020 Nicolas Patry. See THIRD_PARTY_NOTICES.md.
 // Keep validation, decoding, and watchdog sampling in one table.
@@ -673,6 +765,9 @@ pub enum HotkeyEvent {
     /// Another key was pressed during the chord, so it is a different shortcut
     /// (or AltGr typing) rather than a hold.
     ChordCancelled(Chord),
+    /// The Draw hotkey was pressed: it starts a Draw session, or finishes
+    /// the one running.
+    Draw,
 }
 
 #[derive(Default)]
@@ -1030,6 +1125,88 @@ mod tests {
             Some(HotkeyEvent::ChordReleased(Chord::Dictation))
         );
         assert_eq!(feed(&mut state, Code::AltLeft, false), None);
+    }
+
+    fn draw_registration() -> Registration {
+        Registration {
+            draw_shortcut: Some(
+                parse_draw_hotkey(DEFAULT_DRAW_SHORTCUT, "Ctrl+Alt+Space").unwrap(),
+            ),
+            ..command_registration()
+        }
+    }
+
+    /// Every event one physical key emits through the hook, in order.
+    fn hook(state: &mut Registration, key: Code, pressed: bool) -> Vec<HotkeyEvent> {
+        state
+            .hook_events(key, pressed, || !pressed, || Some([]))
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn the_draw_hotkey_fires_once_and_ends_the_dictation_hold_it_began() {
+        let mut state = draw_registration();
+        hook(&mut state, Code::ControlLeft, true);
+        // Ctrl+Alt alone is the dictation chord; D makes it another shortcut.
+        assert_eq!(
+            hook(&mut state, Code::AltLeft, true),
+            [HotkeyEvent::ChordPressed(Chord::Dictation)]
+        );
+        assert_eq!(
+            hook(&mut state, Code::KeyD, true),
+            [
+                HotkeyEvent::ChordCancelled(Chord::Dictation),
+                HotkeyEvent::Draw
+            ]
+        );
+        // OS key repeat neither finishes the session nor starts another.
+        assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+        hook(&mut state, Code::KeyD, false);
+        assert!(hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+        // AltGr (right Alt), an extra modifier, or D alone are not the hotkey.
+        for held in [
+            &[Code::ControlLeft, Code::AltRight][..],
+            &[Code::ControlLeft, Code::AltLeft, Code::ShiftLeft],
+            &[],
+        ] {
+            let mut state = draw_registration();
+            for key in held {
+                hook(&mut state, *key, true);
+            }
+            assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+        }
+    }
+
+    #[test]
+    fn during_a_draw_session_only_the_draw_hotkey_counts() {
+        let mut state = draw_registration();
+        state.draw_active = true;
+        // The dictation chord, its main key, the command chord and Esc.
+        for (key, pressed) in [
+            (Code::ControlLeft, true),
+            (Code::AltLeft, true),
+            (Code::Space, true),
+            (Code::Space, false),
+            (Code::AltLeft, false),
+            (Code::ShiftLeft, true),
+            (Code::Escape, true),
+            (Code::Escape, false),
+            (Code::ShiftLeft, false),
+        ] {
+            assert_eq!(hook(&mut state, key, pressed), [], "{key:?} {pressed}");
+        }
+        assert!(state.quiet());
+        hook(&mut state, Code::AltLeft, true);
+        assert_eq!(hook(&mut state, Code::KeyD, true), [HotkeyEvent::Draw]);
+    }
+
+    #[test]
+    fn the_draw_hotkey_needs_a_key_and_may_not_be_the_dictation_hotkey() {
+        assert!(parse_draw_hotkey("Ctrl+Alt+D", "Ctrl+Alt+Space").is_ok());
+        assert!(parse_draw_hotkey("Ctrl+Alt+Space", "Ctrl+Alt+Space").is_err());
+        assert!(parse_draw_hotkey("Ctrl+V", "Ctrl+Alt+Space").is_err());
     }
 
     #[test]
@@ -1500,17 +1677,15 @@ mod windows_hook {
             CONTEXT.with(|context| {
                 if let Some(context) = context.borrow().as_ref() {
                     let mut state = context.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let [recovered, raw] = state.sampled_key_event(
+                    let events = state.hook_events(
                         key,
                         pressed,
-                        false,
                         // This is the PRE-event logical state, not the new press.
                         // https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc
                         || unsafe { GetAsyncKeyState(vk as i32) } < 0,
                         modifier_snapshot,
                     );
-                    let [dictation, command] = state.chord_event(key, pressed);
-                    for event in [recovered, raw, dictation, command].into_iter().flatten() {
+                    for event in events.into_iter().flatten() {
                         let _ = context.events.send(event);
                     }
                     // A state check per tracked key. SetTimer (one cheap syscall)

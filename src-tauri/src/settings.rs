@@ -33,6 +33,8 @@ pub struct Settings {
     pub dim_audio_level: u8,
     /// Command mode (PARLA-61), off by default and the only LLM path (ADR-0001).
     pub command: CommandSettings,
+    /// The Draw hotkey (PARLA-115): starts and finishes a Draw session.
+    pub draw_hotkey: String,
     pub providers: BTreeMap<String, serde_json::Value>,
 }
 
@@ -122,6 +124,7 @@ impl Default for Settings {
             dim_other_audio: true,
             dim_audio_level: crate::dim::DEFAULT_LEVEL_PERCENT,
             command: CommandSettings::default(),
+            draw_hotkey: crate::hotkey::DEFAULT_DRAW_SHORTCUT.into(),
             providers: BTreeMap::new(),
         }
     }
@@ -204,11 +207,13 @@ pub fn apply(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> 
     let hotkey = app
         .try_state::<crate::hotkey::Hotkey>()
         .ok_or("Hotkey listener is unavailable; restart Parla")?;
+    // A Draw hotkey that cannot bind never blocks dictation.
+    let draw = hotkey.set_draw_shortcut(&settings.draw_hotkey, &settings.hotkey);
     hotkey.set_shortcut(&settings.hotkey)?;
     match command_chord(settings) {
         Ok(chord) => {
             hotkey.set_command_chord(chord);
-            Ok(())
+            draw
         }
         Err(error) => {
             hotkey.set_command_chord(None);
