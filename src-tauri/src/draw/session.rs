@@ -111,6 +111,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         recorder: None,
         overlay: None,
         drawing: None,
+        thumbnails: None,
         session_folder: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
@@ -145,6 +146,8 @@ struct AppPorts {
     overlay: Option<Overlay>,
     /// The drawing overlay and its mouse hook, only while the Pill records.
     drawing: Option<super::drawing_overlay::DrawingOverlay>,
+    /// The thumbnail stack, while it has a Shot to show.
+    thumbnails: Option<super::thumbnails::ThumbnailStack>,
     /// The session's folder for its Shots, made at the first one.
     session_folder: Option<PathBuf>,
 }
@@ -233,7 +236,18 @@ impl Ports for AppPorts {
         }
     }
 
-    fn thumbnails(&mut self, _thumbnails: Vec<super::Thumbnail>) {}
+    fn thumbnails(&mut self, thumbnails: Vec<super::Thumbnail>) {
+        if thumbnails.is_empty() {
+            self.thumbnails = None;
+            return;
+        }
+        if self.thumbnails.is_none() {
+            self.thumbnails = super::thumbnails::ThumbnailStack::show();
+        }
+        if let Some(stack) = &self.thumbnails {
+            stack.update(thumbnails);
+        }
+    }
 
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
         crate::inserter::copy_text(text)

@@ -604,6 +604,12 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
   the previous Next. Next with no Mark takes a plain Shot. The pill and the
   layer the Marks are drawn on never appear in a Shot. Each Point is
   transcribed as soon as it closes.
+- Each Shot joins a stack of thumbnails in the bottom left of the primary
+  monitor, newest on top, numbered like its Shot marker; past five, the oldest
+  fold into a **+N** badge. A thumbnail's **✕** deletes its Point (Shot and
+  words), and the rest renumber so the markers run 1, 2, 3… in paste order. The
+  stack never takes the focus, lets clicks through except on its ✕ buttons, and
+  never appears in a Shot.
 - Finishing does an implicit Next when something is open (a Mark, or speech
   since the last Next), then puts the Points on the **clipboard**, one line
   each, in order: `[Shot N: <path>] <words>`, with the Shot's absolute path,
@@ -631,13 +637,6 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
   to transcript) and `pasted` (finish to clipboard), and the errors. The History page lists it with a red **Draw** tag.
   Draw sessions never count toward words, dictations or audio; total cost adds
   their transcription, like a dictation.
-
-#### Coming next
-
-Not built yet; this part lands with the next Draw mode release:
-
-- A stack of numbered Shot thumbnails in the bottom left, each with an ✕ that
-  deletes its Point.
 
 ## Providers and API keys
 
