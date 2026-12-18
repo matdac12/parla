@@ -278,14 +278,18 @@ fn save_with(
     settings::validate_vocabulary(&requested.vocabulary)?;
     settings::validate_replacements(&requested.replacements)?;
     settings::command_chord(&requested)?;
-    settings::check_draw_hotkey(&requested)?;
     let previous = shared.read().map_err(|_| "Settings lock poisoned")?.clone();
-    persist(&requested)?;
     // Model and effort are read per command run; only the chord needs applying.
     let rebind = previous.hotkey != requested.hotkey
         || previous.draw_hotkey != requested.draw_hotkey
         || previous.command.enabled != requested.command.enabled
         || previous.command.hotkey != requested.command.hotkey;
+    // Only a hotkey change can bring a Draw clash: one kept from before the
+    // Draw default existed leaves Draw unbound but never blocks other saves.
+    if rebind {
+        settings::check_draw_hotkey(&requested)?;
+    }
+    persist(&requested)?;
     let warning = if rebind {
         apply(&requested).err().map(|error| {
             crate::provider::redact_secrets(&format!(
@@ -460,6 +464,41 @@ mod tests {
             shared.read().unwrap().local_model,
             LocalModel::ParakeetUltra
         );
+    }
+
+    #[test]
+    fn a_draw_clash_from_before_the_upgrade_blocks_only_hotkey_changes() {
+        // An existing user whose dictation hotkey is the new Draw default.
+        let upgraded = Settings {
+            hotkey: crate::hotkey::DEFAULT_DRAW_SHORTCUT.into(),
+            ..Settings::default()
+        };
+        let shared = RwLock::new(upgraded.clone());
+        let unrelated = Settings {
+            auto_send: false,
+            ..upgraded.clone()
+        };
+        save_with(
+            &shared,
+            unrelated,
+            |_| Ok(()),
+            |_| panic!("no hotkey changed"),
+        )
+        .unwrap();
+        assert!(!shared.read().unwrap().auto_send);
+
+        let clashing = Settings {
+            draw_hotkey: "Win+Shift+E".into(),
+            hotkey: "Win+Shift+E".into(),
+            ..upgraded
+        };
+        assert!(save_with(
+            &shared,
+            clashing,
+            |_| panic!("a new clash persisted"),
+            |_| Ok(())
+        )
+        .is_err());
     }
 
     #[test]
