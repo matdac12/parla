@@ -1055,16 +1055,14 @@ function wireForm(): void {
     els.replacements.append(row);
     row.querySelector<HTMLInputElement>(".replacement-from")?.focus();
   });
-  els.hotkey.addEventListener("input", () => {
-    if (!state.settings) return;
-    state.settings.hotkey = els.hotkey.value.trim();
-    updateDirty();
-  });
-  els.drawHotkey.addEventListener("input", () => {
-    if (!state.settings) return;
-    state.settings.draw_hotkey = els.drawHotkey.value.trim();
-    updateDirty();
-  });
+  for (const target of [dictationCapture, drawCapture]) {
+    target.input.addEventListener("input", () => {
+      if (!state.settings) return;
+      state.settings[target.key] = target.input.value.trim();
+      updateDirty();
+    });
+    target.button.addEventListener("click", () => startCapture(target));
+  }
   els.commandEnabled.addEventListener("change", () => {
     if (!state.settings) return;
     state.settings.command.enabled = els.commandEnabled.checked;
@@ -1104,8 +1102,6 @@ function wireForm(): void {
     if (Number.isFinite(value)) state.settings.restore_delay_ms = value;
     updateDirty();
   });
-  els.capture.addEventListener("click", () => startCapture(dictationCapture));
-  els.drawCapture.addEventListener("click", () => startCapture(drawCapture));
   els.autoSend.addEventListener("change", () => {
     if (!state.settings) return;
     state.settings.auto_send = els.autoSend.checked;
