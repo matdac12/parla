@@ -1280,6 +1280,81 @@ mod tests {
         assert!(parse_draw_hotkey("Ctrl+Shift+D", "Ctrl+Alt+Space", None).is_ok());
     }
 
+    /// Any Draw hotkey the save accepts, pressed with its modifiers in any
+    /// order, emits the Draw hotkey and nothing else, so it can neither start
+    /// a dictation or command hold nor end a locked one.
+    #[test]
+    fn every_accepted_draw_hotkey_starts_and_ends_no_other_hold() {
+        const MODS: [(&str, Code); 4] = [
+            ("Ctrl", Code::ControlLeft),
+            ("Shift", Code::ShiftLeft),
+            ("Alt", Code::AltLeft),
+            ("Win", Code::MetaLeft),
+        ];
+        let commands = [
+            None,
+            Some(CommandChord::default()),
+            Some(parse_command_hotkey("RCtrl+Alt", "F9").unwrap()),
+        ];
+        let mut accepted = 0;
+        for dictation in [
+            "Ctrl+Alt+Space",
+            "Ctrl+Shift+Space",
+            "Alt+Shift+D",
+            "Ctrl+Win+Space",
+            "Ctrl+Space",
+            "Shift+F9",
+            "F9",
+        ] {
+            for command in commands {
+                for mask in 0..16_usize {
+                    let mods: Vec<_> = (0..4).filter(|i| mask & (1 << i) != 0).collect();
+                    for key in [("D", Code::KeyD), ("Space", Code::Space), ("F9", Code::F9)] {
+                        let names: Vec<_> = mods.iter().map(|&i| MODS[i].0).collect();
+                        let draw = [names, vec![key.0]].concat().join("+");
+                        let Ok(shortcut) = parse_draw_hotkey(&draw, dictation, command) else {
+                            continue;
+                        };
+                        accepted += 1;
+                        // Every press order: rotate the modifiers, both ways.
+                        for turn in 0..mods.len().max(1) {
+                            for reverse in [false, true] {
+                                let mut order: Vec<Code> =
+                                    mods.iter().map(|&i| MODS[i].1).collect();
+                                order.rotate_left(turn);
+                                if reverse {
+                                    order.reverse();
+                                }
+                                let mut state = Registration {
+                                    shortcut: Some(parse_shortcut(dictation).unwrap()),
+                                    command_armed: command.is_some(),
+                                    command_chord: command.unwrap_or_default(),
+                                    draw_shortcut: Some(shortcut),
+                                    ..Default::default()
+                                };
+                                let mut events = Vec::new();
+                                for &code in &order {
+                                    events.extend(hook(&mut state, code, true));
+                                }
+                                events.extend(hook(&mut state, key.1, true));
+                                events.extend(hook(&mut state, key.1, false));
+                                for &code in order.iter().rev() {
+                                    events.extend(hook(&mut state, code, false));
+                                }
+                                assert_eq!(
+                                    events,
+                                    [HotkeyEvent::DrawHotkey],
+                                    "Draw {draw}, dictation {dictation}, command {command:?}, order {order:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(accepted > 100, "only {accepted} Draw hotkeys accepted");
+    }
+
     #[test]
     fn altgr_and_single_modifier_shortcuts_never_form_a_chord() {
         let mut state = chord_registration();

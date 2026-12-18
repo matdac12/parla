@@ -85,8 +85,8 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         }
         if Instant::now() >= deadline {
             log_error!("Draw session not started: a dictation is still running");
-            crate::overlay::begin_processing(app, PillMode::Draw)
-                .finish(Ending::Failed { retry: false });
+            // A toast, not the Pill: a locked dictation's Pill stays live.
+            crate::failure::show_toast(app, "Parla", "Busy, try again");
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -206,7 +206,7 @@ impl Ports for AppPorts {
             Pill::Recording => self.overlay = Some(crate::overlay::begin_draw(&self.app)),
             Pill::Transcribing => {
                 if let Some(overlay) = &self.overlay {
-                    overlay.processing();
+                    overlay.draw_processing();
                 }
             }
             Pill::Copied { shots } => {

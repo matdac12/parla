@@ -594,10 +594,15 @@ impl Overlay {
     /// Recording ended; the clip is being transcribed. Shows a spinner.
     pub fn processing(&self) {
         self.metering.store(false, Ordering::Release);
-        // A Draw session's buttons are gone.
-        set_interactive(&self.app, false);
         let _ = reveal(&self.app);
         let _ = self.app.emit_to(LABEL, "phase", "processing");
+    }
+
+    /// A Draw session's `processing`: its buttons are gone, so clicks pass
+    /// through again. Kept off dictation's key-up, which needs no window call.
+    pub fn draw_processing(&self) {
+        set_interactive(&self.app, false);
+        self.processing();
     }
 
     /// Shows a short confirmation (check on success, cross on failure), then
