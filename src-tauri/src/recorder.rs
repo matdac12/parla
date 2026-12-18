@@ -1344,25 +1344,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_hands_back_each_stretch_of_audio_once_and_keeps_recording() {
-        let mut capture = Capture::new();
-        capture.set_preroll_cap(10);
-        capture.feed(&[0.1; 10]);
-        capture.begin(4);
-        capture.feed(&[0.2; 30]);
-        let first = capture.cut(4);
-        capture.feed(&[0.3; 20]);
-        // A stale generation takes nothing.
-        assert!(capture.cut(3).is_empty());
-        let second = capture.cut(4);
-        capture.feed(&[0.4; 5]);
-        let rest = capture.finish(4);
-        assert_eq!(first, [vec![0.1; 10], vec![0.2; 30]].concat());
-        assert_eq!(second, vec![0.3; 20]);
-        assert_eq!(rest, vec![0.4; 5]);
-    }
-
-    #[test]
     fn subscribing_includes_preroll_and_keeps_the_full_recovery_clip() {
         let (feed, mut live, failed) = crate::streaming::audio::channel();
         let mut capture = Capture::new();

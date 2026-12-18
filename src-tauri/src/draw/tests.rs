@@ -186,6 +186,31 @@ fn finish_right_after_next_takes_no_extra_shot() {
     controller.on_event(DrawEvent::MarkAdded(mark()));
     controller.on_event(DrawEvent::Finish);
     assert_eq!(controller.ports.shots[1], (2, vec![mark()]));
+    // Noise after the last Next (the hotkey's own keys) that the engine
+    // finds no words in makes no Point.
+    let mut controller = session(1);
+    controller.on_event(DrawEvent::Next);
+    controller.ports.heard = speech(1);
+    controller.on_event(DrawEvent::Finish);
+    controller.on_event(arrived(1, "the header overlaps"));
+    controller.on_event(arrived(2, " "));
+    assert_eq!(
+        controller.ports.clipboard,
+        [r"[Shot 1: C:\draw\session\1.png] the header overlaps"]
+    );
+    assert_eq!(
+        controller.ports.pill.last(),
+        Some(&Pill::Copied {
+            shots: 1,
+            failed: None
+        })
+    );
+    // So a session of noise alone copies nothing.
+    let mut controller = session(1);
+    controller.on_event(DrawEvent::Finish);
+    controller.on_event(arrived(1, ""));
+    assert!(controller.ports.clipboard.is_empty() && controller.ports.rows.is_empty());
+    assert_eq!(controller.ports.pill.last(), Some(&Pill::NothingToCopy));
 }
 
 #[test]
@@ -235,8 +260,22 @@ fn a_failed_shot_keeps_the_words() {
         controller.ports.pill.last(),
         Some(&Pill::Copied {
             shots: 0,
-            failed: Some("Shot failed: BitBlt failed".into())
+            failed: Some("Point 1: no Shot (BitBlt failed)".into())
         })
+    );
+    // Neither Shot nor words: nothing to copy, the cross, a row with both.
+    let mut controller = session(1);
+    controller.ports.shot_fails = true;
+    controller.on_event(DrawEvent::Finish);
+    controller.on_event(DrawEvent::PointTranscriptFailed {
+        point: 1,
+        error: "xAI timed out".into(),
+    });
+    assert!(controller.ports.clipboard.is_empty());
+    assert_eq!(controller.ports.pill.last(), Some(&Pill::Failed));
+    assert_eq!(
+        controller.ports.rows[0].error.as_deref(),
+        Some("Point 1: no Shot (BitBlt failed); Point 1: xAI timed out")
     );
 }
 

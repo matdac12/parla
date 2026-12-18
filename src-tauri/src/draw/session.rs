@@ -110,9 +110,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         events,
         recorder: None,
         overlay: None,
-        // Named for the session's start: `2026-12-18 10-30-15`.
-        shots: super::shot::folder(app)
-            .map(|folder| folder.join(crate::log::stamp().replace(':', "-"))),
+        session_folder: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
     // Once the cap has fired, wait without a limit (Duration::MAX is a plain recv).
@@ -145,7 +143,7 @@ struct AppPorts {
     recorder: Option<Arc<Recorder>>,
     overlay: Option<Overlay>,
     /// The session's folder for its Shots, made at the first one.
-    shots: Option<PathBuf>,
+    session_folder: Option<PathBuf>,
 }
 
 impl Drop for AppPorts {
@@ -198,7 +196,12 @@ impl Ports for AppPorts {
     }
 
     fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
-        let dir = self.shots.as_ref().ok_or("No app data folder")?;
+        let dir = match &self.session_folder {
+            Some(dir) => dir,
+            None => self
+                .session_folder
+                .insert(super::shot::new_session_folder(&self.app)?),
+        };
         super::shot::take(dir, point, marks)
     }
 

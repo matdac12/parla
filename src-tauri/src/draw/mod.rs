@@ -102,6 +102,9 @@ pub struct Point {
     /// The audio since the previous Next, kept while its transcript is out.
     pub clip: Arc<RecoveryAudio>,
     pub transcript: Transcript,
+    /// The implicit Next's Point with no Mark: dropped at the end if its
+    /// words come back empty.
+    pub unless_silent: bool,
 }
 
 /// What the red Pill shows.
@@ -243,7 +246,7 @@ impl<P: Ports> Controller<P> {
             return;
         }
         let clip = self.ports.cut_recording();
-        self.add_point(clip);
+        self.add_point(clip, false);
         self.ports.pill(Pill::Points(self.points.len()));
     }
 
@@ -261,8 +264,11 @@ impl<P: Ports> Controller<P> {
         let clip = self.ports.stop_recording();
         self.finished = Some(finished);
         self.audio_ready = Some(timing::offset_ms(finished, self.ports.now()));
-        if !self.marks.is_empty() || clip.has_speech() {
-            self.add_point(clip);
+        // Sound with no Mark may be only noise (the hotkey's own keys): its
+        // Point stays only if the engine finds words in it.
+        let marked = !self.marks.is_empty();
+        if marked || clip.has_speech() {
+            self.add_point(clip, !marked);
         }
         self.phase = Phase::Finishing;
         self.ports.pill(Pill::Transcribing);
@@ -292,8 +298,9 @@ impl<P: Ports> Controller<P> {
 
     /// A new Point at the end: its clip goes out for transcription (unless
     /// it has no audio), then its Shot is taken with the open Marks while
-    /// the words are on their way.
-    fn add_point(&mut self, clip: RecoveryAudio) {
+    /// the words are on their way. An `unless_silent` Point is dropped if
+    /// no words come back.
+    fn add_point(&mut self, clip: RecoveryAudio, unless_silent: bool) {
         self.last_id += 1;
         let id = self.last_id;
         let clip = Arc::new(clip);
@@ -310,6 +317,7 @@ impl<P: Ports> Controller<P> {
             shot,
             clip,
             transcript,
+            unless_silent,
         });
     }
 
@@ -324,22 +332,31 @@ impl<P: Ports> Controller<P> {
             return;
         }
         self.phase = Phase::Over;
+        self.points.retain(|point| {
+            let silent =
+                matches!(&point.transcript, Transcript::Text(words) if words.trim().is_empty());
+            !(point.unless_silent && silent)
+        });
         let text = clipboard_text(&self.points);
         let mut record = self.record();
         record.provider_returned = self.offset_now();
         record.text = text.clone();
+        // Named as the clipboard names them: by Shot marker, or by position
+        // for a Point with no Shot.
         let mut errors: Vec<String> = numbered(&self.points)
-            .flat_map(|(point, shot)| {
+            .enumerate()
+            .flat_map(|(index, (point, shot))| {
+                let position = index + 1;
                 let shot_failed = point.shot.as_ref().err();
                 let words_failed = match (&point.transcript, shot) {
                     (Transcript::Failed(error), Some((number, _))) => {
                         Some(format!("Shot {number}: {error}"))
                     }
-                    (Transcript::Failed(error), None) => Some(error.clone()),
+                    (Transcript::Failed(error), None) => Some(format!("Point {position}: {error}")),
                     _ => None,
                 };
                 shot_failed
-                    .map(|error| format!("Shot failed: {error}"))
+                    .map(|error| format!("Point {position}: no Shot ({error})"))
                     .into_iter()
                     .chain(words_failed)
             })

@@ -1,5 +1,5 @@
-//! Shots: the monitor under the cursor at Next, at its native physical
-//! pixels, with the Point's Marks on that monitor drawn in red, saved as a
+//! Shots: at Next, the monitor of the last Mark (or under the cursor), at its
+//! native physical pixels, with the Marks on that monitor drawn in red, saved as a
 //! PNG in the `draw` folder, one subfolder per Draw session. Session folders
 //! older than `KEEP` are deleted at startup and after each session.
 //!
@@ -59,14 +59,35 @@ fn clean(folder: &Path, now: SystemTime) {
     }
 }
 
-/// Takes `point`'s Shot into `dir` (created if needed): `dir\<point>.png`.
-pub fn take(dir: &Path, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
-    let mut grab = grab()?;
-    for mark in marks.iter().filter(|mark| mark.monitor == grab.monitor) {
-        draw(&mut grab.image, &mark.path);
+/// A new, empty folder for one session's Shots, named for now
+/// (`2026-12-18_10-30-15`, then `_2`, `_3` if a session that second has one).
+pub fn new_session_folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let draw = folder(app).ok_or("No app data folder")?;
+    std::fs::create_dir_all(&draw)
+        .map_err(|error| format!("Cannot create {}: {error}", draw.display()))?;
+    let name = crate::log::stamp().replace(':', "-").replace(' ', "_");
+    for attempt in 1..100 {
+        let dir = match attempt {
+            1 => draw.join(&name),
+            n => draw.join(format!("{name}_{n}")),
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Cannot create {}: {error}", dir.display())),
+        }
     }
-    std::fs::create_dir_all(dir)
-        .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
+    Err(format!("No free session folder for {name}"))
+}
+
+/// Takes `point`'s Shot into `dir`: `dir\<point>.png`. It shows the monitor
+/// of the last Mark, so the Pill's Next on another monitor keeps them, or
+/// with no Mark the monitor under the cursor.
+pub fn take(dir: &Path, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
+    let mut grab = grab(marks.last().map(|mark| mark.monitor))?;
+    for mark in marks.iter().filter(|mark| mark.monitor == grab.monitor) {
+        draw_mark(&mut grab.image, &mark.path);
+    }
     let path = dir.join(format!("{point}.png"));
     save_png(&path, &grab.image)
         .map_err(|error| format!("Cannot save {}: {error}", path.display()))?;
@@ -87,31 +108,39 @@ struct Grab {
 
 /// One Mark's path as a red line; a single pixel is a dot. A path that left
 /// the monitor (its pixels negative or past the edge) is clipped.
-fn draw(image: &mut Image, path: &[Pixel]) {
-    let Some(first) = path.first() else {
+fn draw_mark(image: &mut Image, path: &[Pixel]) {
+    // Past any virtual screen: bounds the steps a corrupt path could take.
+    let at = |pixel: Pixel| {
+        let bound = |value: i32| value.clamp(-(1 << 16), 1 << 16) as f64;
+        (bound(pixel.x), bound(pixel.y))
+    };
+    let Some(&first) = path.first() else {
         return;
     };
-    dot(image, first.x as f64, first.y as f64);
+    let (x, y) = at(first);
+    dot(image, x, y);
     for pair in path.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        let (dx, dy) = (to.x as f64 - from.x as f64, to.y as f64 - from.y as f64);
+        let ((x, y), (to_x, to_y)) = (at(pair[0]), at(pair[1]));
+        let (dx, dy) = (to_x - x, to_y - y);
         let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as u32;
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
-            dot(image, from.x as f64 + dx * t, from.y as f64 + dy * t);
+            dot(image, x + dx * t, y + dy * t);
         }
     }
 }
 
-/// A filled disc `MARK_WIDTH` across around (`x`, `y`), clipped to the image.
+/// A filled disc `MARK_WIDTH` across around (`x`, `y`), clipped to the
+/// image. A pixel is in when its centre is, so a line covers `MARK_WIDTH`
+/// rows, as the overlay's canvas draws it.
 fn dot(image: &mut Image, x: f64, y: f64) {
     let radius = MARK_WIDTH / 2.0;
-    let reach = radius.ceil() as i32;
+    let reach = radius.ceil() as i32 + 1;
     let (cx, cy) = (x.round() as i32, y.round() as i32);
     let rows = cy.saturating_sub(reach).max(0)..=cy.saturating_add(reach).min(image.height - 1);
     for py in rows {
         for px in cx.saturating_sub(reach).max(0)..=cx.saturating_add(reach).min(image.width - 1) {
-            let (ox, oy) = (px as f64 - x, py as f64 - y);
+            let (ox, oy) = (px as f64 + 0.5 - x, py as f64 + 0.5 - y);
             if ox * ox + oy * oy <= radius * radius {
                 let at = (py as usize * image.width as usize + px as usize) * 3;
                 image.rgb[at..at + 3].copy_from_slice(&MARK_RGB);
@@ -138,9 +167,9 @@ fn save_png(path: &Path, image: &Image) -> Result<(), String> {
     writer.finish().map_err(|error| error.to_string())
 }
 
-/// The monitor under the cursor, as it shows now.
+/// `monitor` (by its top left), or the one under the cursor, as it shows now.
 #[cfg(windows)]
-fn grab() -> Result<Grab, String> {
+fn grab(monitor: Option<MonitorId>) -> Result<Grab, String> {
     use std::{mem::size_of, ptr::null_mut};
     use windows_sys::Win32::{
         Foundation::POINT,
@@ -157,15 +186,21 @@ fn grab() -> Result<Grab, String> {
     // released before returning, and the DIB's bits are read only while
     // its bitmap lives.
     unsafe {
-        let mut cursor = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut cursor) == 0 {
-            return Err("Cannot find the cursor".into());
-        }
-        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let point = match monitor {
+            Some(MonitorId { x, y }) => POINT { x, y },
+            None => {
+                let mut cursor = POINT { x: 0, y: 0 };
+                if GetCursorPos(&mut cursor) == 0 {
+                    return Err("Cannot find the cursor".into());
+                }
+                cursor
+            }
+        };
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return Err("Cannot read the monitor under the cursor".into());
+            return Err("Cannot read the monitor to shoot".into());
         }
         let rect = info.rcMonitor;
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -230,6 +265,6 @@ fn grab() -> Result<Grab, String> {
 }
 
 #[cfg(not(windows))]
-fn grab() -> Result<Grab, String> {
+fn grab(_monitor: Option<MonitorId>) -> Result<Grab, String> {
     Err("Shots need Windows".into())
 }
