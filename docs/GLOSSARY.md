@@ -1,6 +1,6 @@
 # Parla
 
-A Windows tray app that turns speech into text in whatever app has focus. It has two independent modes: dictation, and command mode.
+A Windows tray app that turns speech into text in whatever app has focus. It has three independent modes: dictation, command mode, and draw mode.
 
 ## Language
 
@@ -25,7 +25,7 @@ The text selected in the focused app, read once the command hold is confirmed. W
 _Avoid_: highlighted text, input text
 
 **Pill**:
-The small on-screen overlay that shows recording, transcribing and the result. Command mode uses an orange pill, so it never looks like dictation.
+The small on-screen overlay that shows recording, transcribing and the result. Command mode uses an orange pill, so it never looks like dictation. Draw mode uses a red pill, which is also the session's control bar.
 _Avoid_: bar, overlay, HUD
 
 **Tool**:
@@ -59,3 +59,35 @@ _Avoid_: tag, project link, mention
 **Edit** and **Answer**:
 The two kinds of command reply. An edit is text meant to go into the document (a rewrite, a translation, a drafted email), so the Card's main button is Replace or Paste. An answer is addressed to the user (an explanation, a calculation), so the main button is Copy. The LLM says which kind it wrote.
 _Avoid_: rewrite vs question, action vs info
+
+**Draw mode**:
+The mode where you talk while marking things on screen, and Parla turns it into a list of Points to paste into an agent chat. Its transcript is raw, like dictation; it never uses an LLM.
+_Avoid_: draw, screen recording mode, annotate mode
+
+**Draw hotkey**:
+The chord that starts and finishes a Draw session, separate from the dictation and command hotkeys.
+_Avoid_: draw shortcut
+
+**Draw session**:
+One use of draw mode, from the Draw hotkey to the Draw hotkey again (finish) or the pill's cancel. Finishing puts its Points on the clipboard; Parla never pastes them. Each session is recorded in history but is not counted as a dictation.
+_Avoid_: draw run, recording, capture session
+
+**Mark**:
+One freehand drawing on screen, from pressing the left mouse button with Shift held to letting go. Marks stay on screen until the next Next, then fade.
+_Avoid_: annotation, stroke, drawing, circle
+
+**Next**:
+Shift plus right click (or the pill's Next button): it closes the current Point by taking its Shot and cutting the recording there. Finishing the session does an implicit Next if anything is pending.
+_Avoid_: send, done, confirm
+
+**Shot**:
+The screenshot of one whole monitor taken at Next, with every Mark drawn since the previous Next. With no Mark it is a plain screenshot. Parla's own windows never appear in it.
+_Avoid_: screenshot, image, capture, snap
+
+**Point**:
+One piece of feedback in a Draw session: a Shot plus the words said since the previous Next. The session's output is its Points in order.
+_Avoid_: item, feedback, step, note
+
+**Shot marker**:
+The `[Shot N]` that opens each Point's words in the pasted text.
+_Avoid_: image tag, placeholder, reference
