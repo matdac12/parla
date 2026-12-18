@@ -3,10 +3,12 @@
 //! numbered by its Shot marker, newest on top. Past five, the oldest fold
 //! into a "+N" badge at the bottom. A thumbnail's ✕ deletes its Point.
 //!
-//! One native window on its own thread, like the drawing overlay: topmost,
-//! never focused and excluded from capture, so no Shot shows it. It lets
-//! clicks through except over a ✕: a timer follows the cursor and takes
-//! clicks only while it is over one.
+//! Native windows on their own thread, like the drawing overlay: topmost,
+//! never focused and excluded from capture, so no Shot shows them. Two
+//! windows share the stack's rectangle so only a ✕ takes clicks: the one
+//! drawing the thumbnails lets every click through, and the one above it
+//! draws only the ✕ buttons on a see-through colour key, which Windows hit
+//! tests per pixel.
 
 #[cfg(windows)]
 pub use native::ThumbnailStack;
@@ -41,7 +43,7 @@ mod native {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
             CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
@@ -58,13 +60,12 @@ mod native {
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-                GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW, PostThreadMessageW,
-                RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
-                SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+                LoadCursorW, PostThreadMessageW, RegisterClassW, SetLayeredWindowAttributes,
+                SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW,
                 HWND_TOPMOST, IDC_ARROW, LWA_COLORKEY, MA_NOACTIVATE, MSG, SPI_GETWORKAREA,
-                SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_QUIT, WM_TIMER,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+                WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_QUIT,
                 WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -97,8 +98,6 @@ mod native {
     const WHITE: COLORREF = rgb(255, 255, 255);
     /// Posted to the stack's thread when new thumbnails wait in the channel.
     const UPDATE: u32 = WM_APP;
-    const CURSOR_TIMER: usize = 1;
-    const CURSOR_TICK_MS: u32 = 30;
 
     const fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
         red as u32 | (green as u32) << 8 | (blue as u32) << 16
@@ -212,12 +211,8 @@ mod native {
                 // SAFETY: the window's own paint cycle, on its thread.
                 let mut paint: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut paint);
-                with_state(|state| state.paint(hdc));
+                with_state(|state| state.paint(hdc, hwnd == state.buttons));
                 EndPaint(hwnd, &paint);
-                0
-            }
-            WM_TIMER => {
-                with_state(|state| state.follow_cursor());
                 0
             }
             WM_LBUTTONDOWN => {
@@ -257,7 +252,11 @@ mod native {
     }
 
     struct State {
+        /// Draws the thumbnails; every click goes through it.
         hwnd: HWND,
+        /// Above it, the same size: draws only the ✕ buttons, which take
+        /// clicks; its see-through pixels let them through.
+        buttons: HWND,
         font: HFONT,
         bitmaps: HashMap<PointId, Bitmap>,
         /// Top to bottom: newest first.
@@ -267,27 +266,64 @@ mod native {
         /// How many of the oldest Shots are not shown, and their badge.
         fold: Option<(usize, RECT)>,
         size: (i32, i32),
-        /// The window's top left on the screen.
-        origin: (i32, i32),
-        /// The cursor is over a ✕: the window takes clicks.
-        taking_clicks: bool,
     }
 
     impl Drop for State {
         fn drop(&mut self) {
-            // SAFETY: this thread made the window and the font.
+            // SAFETY: this thread made the windows and the font.
             unsafe {
-                KillTimer(self.hwnd, CURSOR_TIMER);
+                DestroyWindow(self.buttons);
                 DestroyWindow(self.hwnd);
                 DeleteObject(self.font);
             }
         }
     }
 
+    /// One of the stack's windows, hidden, see-through where it draws
+    /// `SEE_THROUGH` and excluded from capture.
+    ///
+    /// # Safety
+    /// On the stack's thread, with `class` registered for `instance`.
+    unsafe fn window(
+        class: &[u16],
+        instance: windows_sys::Win32::Foundation::HINSTANCE,
+        extra: WINDOW_EX_STYLE,
+    ) -> Result<HWND, String> {
+        // SAFETY: the caller's thread owns the window made here; `class`
+        // outlives the call.
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | extra,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err("Cannot create the window".into());
+        }
+        // Never in a Shot: without the capture exclusion, no stack.
+        let error = if SetLayeredWindowAttributes(hwnd, SEE_THROUGH, 255, LWA_COLORKEY) == 0 {
+            "Cannot make the window see-through"
+        } else if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+            "Cannot exclude the window from capture"
+        } else {
+            return Ok(hwnd);
+        };
+        DestroyWindow(hwnd);
+        Err(error.into())
+    }
+
     impl State {
-        /// The hidden window, click-through and excluded from capture.
+        /// The hidden windows.
         unsafe fn new() -> Result<Self, String> {
-            // SAFETY: the caller is the stack's thread, which owns the window
+            // SAFETY: the caller is the stack's thread, which owns the windows
             // made here; the class name and font face outlive the calls.
             let class: Vec<u16> = "ParlaDrawThumbnails\0".encode_utf16().collect();
             let instance = GetModuleHandleW(null());
@@ -299,47 +335,21 @@ mod native {
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
             });
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT,
-                class.as_ptr(),
-                null(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            );
-            if hwnd.is_null() {
-                return Err("Cannot create the window".into());
-            }
+            let hwnd = window(&class, instance, WS_EX_TRANSPARENT)?;
+            let buttons = window(&class, instance, 0).inspect_err(|_| {
+                DestroyWindow(hwnd);
+            })?;
             let font_face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
             let mut state = Self {
                 hwnd,
+                buttons,
                 font: null_mut(),
                 bitmaps: HashMap::new(),
                 items: Vec::new(),
                 deleted_at: None,
                 fold: None,
                 size: (0, 0),
-                origin: (0, 0),
-                taking_clicks: false,
             };
-            if SetLayeredWindowAttributes(hwnd, SEE_THROUGH, 255, LWA_COLORKEY) == 0 {
-                return Err("Cannot make the window see-through".into());
-            }
-            // Never in a Shot: without it, no stack.
-            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
-                return Err("Cannot exclude the window from capture".into());
-            }
-            SetTimer(hwnd, CURSOR_TIMER, CURSOR_TICK_MS, None);
             state.font = CreateFontW(
                 -state.px(FONT_HEIGHT),
                 0,
@@ -430,9 +440,10 @@ mod native {
                 (folded, badge)
             });
             let height = top - gap;
-            // SAFETY: plain Win32 calls on this thread's window and a local.
+            // SAFETY: plain Win32 calls on this thread's windows and a local.
             unsafe {
                 if height <= 0 {
+                    ShowWindow(self.buttons, SW_HIDE);
                     ShowWindow(self.hwnd, SW_HIDE);
                     return;
                 }
@@ -440,17 +451,20 @@ mod native {
                 SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
                 let margin = self.px(MARGIN);
                 self.size = (width, height);
-                self.origin = (work.left + margin, work.bottom - margin - height);
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.origin.0,
-                    self.origin.1,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                InvalidateRect(self.hwnd, null(), 0);
+                let (left, top) = (work.left + margin, work.bottom - margin - height);
+                // The buttons last, so they sit above the thumbnails.
+                for hwnd in [self.hwnd, self.buttons] {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        left,
+                        top,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                }
             }
         }
 
@@ -476,33 +490,9 @@ mod native {
             Some(point)
         }
 
-        /// Takes clicks only while the cursor is over a ✕.
-        fn follow_cursor(&mut self) {
-            let mut cursor = POINT { x: 0, y: 0 };
-            // SAFETY: a valid out pointer.
-            let over = unsafe { GetCursorPos(&mut cursor) } != 0
-                && self
-                    .close_at(cursor.x - self.origin.0, cursor.y - self.origin.1)
-                    .is_some();
-            if over == self.taking_clicks {
-                return;
-            }
-            self.taking_clicks = over;
-            // SAFETY: style flags on this thread's window.
-            unsafe {
-                let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-                let through = WS_EX_TRANSPARENT as isize;
-                let style = if over {
-                    style & !through
-                } else {
-                    style | through
-                };
-                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
-            }
-        }
-
-        /// Draws everything into a buffer, then onto the window at once.
-        unsafe fn paint(&self, hdc: HDC) {
+        /// Draws into a buffer, then onto the window at once: everything, or
+        /// for the buttons window only the ✕ buttons.
+        unsafe fn paint(&self, hdc: HDC, buttons_only: bool) {
             // SAFETY: `hdc` is the window's paint DC on its thread; every GDI
             // object made here is deselected and freed before returning.
             let (width, height) = self.size;
@@ -531,28 +521,30 @@ mod native {
             );
             let border = self.px(BORDER);
             for item in &self.items {
-                fill(buffer_dc, &item.frame, RED);
-                if let Some(bitmap) = self.bitmaps.get(&item.point) {
-                    let old_bitmap = SelectObject(bitmap_dc, bitmap.handle);
-                    BitBlt(
-                        buffer_dc,
-                        item.frame.left + border,
-                        item.frame.top + border,
-                        bitmap.width,
-                        bitmap.height,
-                        bitmap_dc,
-                        0,
-                        0,
-                        SRCCOPY,
-                    );
-                    SelectObject(bitmap_dc, old_bitmap);
+                if !buttons_only {
+                    fill(buffer_dc, &item.frame, RED);
+                    if let Some(bitmap) = self.bitmaps.get(&item.point) {
+                        let old_bitmap = SelectObject(bitmap_dc, bitmap.handle);
+                        BitBlt(
+                            buffer_dc,
+                            item.frame.left + border,
+                            item.frame.top + border,
+                            bitmap.width,
+                            bitmap.height,
+                            bitmap_dc,
+                            0,
+                            0,
+                            SRCCOPY,
+                        );
+                        SelectObject(bitmap_dc, old_bitmap);
+                    }
+                    fill(buffer_dc, &item.number_box, DARK);
+                    text(buffer_dc, &item.number.to_string(), item.number_box);
                 }
-                fill(buffer_dc, &item.number_box, DARK);
-                text(buffer_dc, &item.number.to_string(), item.number_box);
                 fill(buffer_dc, &item.close, DARK);
                 self.cross(buffer_dc, item.close);
             }
-            if let Some((folded, badge)) = self.fold {
+            if let Some((folded, badge)) = self.fold.filter(|_| !buttons_only) {
                 fill(buffer_dc, &badge, DARK);
                 text(buffer_dc, &format!("+{folded}"), badge);
             }
