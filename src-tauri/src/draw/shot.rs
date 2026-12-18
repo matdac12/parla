@@ -203,10 +203,10 @@ fn grab() -> Result<Grab, String> {
                     bits as *const u8,
                     width as usize * height as usize * 4,
                 );
-                let rgb = bgra
-                    .chunks_exact(4)
-                    .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-                    .collect();
+                let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+                for pixel in bgra.chunks_exact(4) {
+                    rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+                }
                 Ok(Grab {
                     monitor: MonitorId {
                         x: rect.left,

@@ -248,12 +248,12 @@ impl Ports for AppPorts {
                     1 => "Copied, 1 Shot".to_owned(),
                     shots => format!("Copied, {shots} Shots"),
                 };
-                match failed {
-                    None => self.settle(|overlay| overlay.finish_draw(&label)),
-                    Some(failed) => self.settle(|overlay| {
+                self.settle(|overlay| match failed {
+                    None => overlay.finish_draw(&label),
+                    Some(failed) => {
                         overlay.finish(Ending::Card(crate::card::Card::draw_failed(label, failed)))
-                    }),
-                }
+                    }
+                });
             }
             Pill::NothingToCopy => self.settle(|overlay| overlay.finish_draw("Nothing to copy")),
             Pill::Failed => self.settle(|overlay| overlay.finish(Ending::Failed { retry: false })),

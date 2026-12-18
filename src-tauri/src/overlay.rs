@@ -257,34 +257,13 @@ pub fn begin_draw(app: &tauri::AppHandle) -> Overlay {
 /// Hides the pill and the Card from screenshots and screen recording
 /// (Draw mode's Shots), or shows them there again. The window stays on
 /// screen either way. Only Draw sessions turn it on: dictation's pill can
-/// still be recorded for a demo.
-#[cfg(windows)]
+/// still be recorded for a demo. On Windows this is the display affinity
+/// `WDA_EXCLUDEFROMCAPTURE`.
 pub fn exclude_from_capture(app: &tauri::AppHandle, exclude: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    };
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window(LABEL) else {
-            return;
-        };
-        let Ok(hwnd) = window.hwnd() else {
-            return;
-        };
-        let affinity = if exclude {
-            WDA_EXCLUDEFROMCAPTURE
-        } else {
-            WDA_NONE
-        };
-        // SAFETY: the overlay's own live window, on the thread that owns it.
-        if unsafe { SetWindowDisplayAffinity(hwnd.0, affinity) } == 0 {
-            crate::log::log_error!("Cannot set the pill's capture affinity to {affinity}");
-        }
-    });
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.set_content_protected(exclude);
+    }
 }
-
-#[cfg(not(windows))]
-pub fn exclude_from_capture(_app: &tauri::AppHandle, _exclude: bool) {}
 
 /// The pill appears after `show_after`, unless the session ended first.
 fn start(app: &tauri::AppHandle, size: Size, show_after: Duration, interactive: bool) -> Overlay {
