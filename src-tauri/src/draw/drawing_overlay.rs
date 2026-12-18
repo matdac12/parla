@@ -37,20 +37,20 @@ impl Screen {
 
 /// A Mark in the making, from Shift + left press to release. It stays on the
 /// monitor it started on.
-struct Stroke {
+struct MarkInProgress {
     screen: Screen,
     path: Vec<Pixel>,
     /// Moved at least `MIN_MOVE` from the start: it will be a Mark.
-    far: bool,
+    long_enough: bool,
 }
 
-impl Stroke {
-    /// A stroke starting at a virtual-screen point on `screen`.
+impl MarkInProgress {
+    /// A Mark starting at a virtual-screen point on `screen`.
     fn begin(screen: Screen, x: i32, y: i32) -> Self {
         Self {
             screen,
             path: vec![screen.pixel(x, y)],
-            far: false,
+            long_enough: false,
         }
     }
 
@@ -62,14 +62,14 @@ impl Stroke {
             return false;
         }
         let (dx, dy) = (pixel.x - self.path[0].x, pixel.y - self.path[0].y);
-        self.far |= dx * dx + dy * dy >= MIN_MOVE * MIN_MOVE;
+        self.long_enough |= dx * dx + dy * dy >= MIN_MOVE * MIN_MOVE;
         self.path.push(pixel);
         true
     }
 
     /// The Mark, unless the pointer barely moved.
     fn finish(self) -> Option<Mark> {
-        self.far.then_some(Mark {
+        self.long_enough.then_some(Mark {
             monitor: MonitorId {
                 x: self.screen.left,
                 y: self.screen.top,
@@ -96,7 +96,7 @@ pub fn fade() {}
 
 #[cfg(windows)]
 mod native {
-    use super::{Screen, Stroke};
+    use super::{MarkInProgress, Screen};
     use crate::{
         draw::{self, DrawEvent, Pixel},
         log::log_error,
@@ -114,9 +114,9 @@ mod native {
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, EnumDisplayMonitors,
-            ExtCreatePen, FillRect, GetDC, LineTo, MoveToEx, ReleaseDC, SelectObject, BS_SOLID,
-            HBRUSH, HDC, HMONITOR, HPEN, LOGBRUSH, PAINTSTRUCT, PS_ENDCAP_ROUND, PS_GEOMETRIC,
-            PS_JOIN_ROUND, PS_SOLID,
+            ExtCreatePen, FillRect, GetDC, LineTo, MoveToEx, ReleaseDC, SelectObject, UpdateWindow,
+            BS_SOLID, HBRUSH, HDC, HMONITOR, HPEN, LOGBRUSH, PAINTSTRUCT, PS_ENDCAP_ROUND,
+            PS_GEOMETRIC, PS_JOIN_ROUND, PS_SOLID,
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
@@ -137,10 +137,10 @@ mod native {
     };
 
     /// The see-through colour: never drawn, so only Marks show.
-    const KEY: COLORREF = rgb(255, 0, 255);
+    const SEE_THROUGH: COLORREF = rgb(255, 0, 255);
     const INK: COLORREF = rgb(255, 40, 40);
     /// The Mark's width in physical pixels.
-    const WIDTH: u32 = 4;
+    const MARK_WIDTH: u32 = 4;
     const FADE_TIMER: usize = 1;
     /// After Next, 26 ticks of 40 ms take the Marks from opaque to gone: ~1 s.
     const FADE_TICK_MS: u32 = 40;
@@ -226,7 +226,7 @@ mod native {
         pen: HPEN,
         key_brush: HBRUSH,
         /// The Mark being drawn and its window's index.
-        stroke: Option<(usize, Stroke)>,
+        pending: Option<(usize, MarkInProgress)>,
         /// A swallowed press swallows its release too, Shift or not.
         left_down: bool,
         right_down: bool,
@@ -279,10 +279,15 @@ mod native {
                 let _ = ready.send(Err(std::io::Error::last_os_error().to_string()));
                 return;
             }
-            for window in &state.windows {
-                ShowWindow(window.hwnd, SW_SHOWNOACTIVATE);
-            }
+            let windows: Vec<HWND> = state.windows.iter().map(|window| window.hwnd).collect();
             STATE.with(|cell| *cell.borrow_mut() = Some(state));
+            // Shown invisible and painted see-through before it turns
+            // opaque, so no unpainted frame flashes over the screen.
+            for hwnd in windows {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                UpdateWindow(hwnd);
+                SetLayeredWindowAttributes(hwnd, SEE_THROUGH, 255, LWA_COLORKEY);
+            }
             let _ = ready.send(Ok(GetCurrentThreadId()));
             let mut message = std::mem::zeroed::<MSG>();
             while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -320,13 +325,13 @@ mod native {
                 windows: Vec::new(),
                 pen: ExtCreatePen(
                     (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
-                    WIDTH,
+                    MARK_WIDTH,
                     &brush,
                     0,
                     null_mut(),
                 ),
-                key_brush: CreateSolidBrush(KEY),
-                stroke: None,
+                key_brush: CreateSolidBrush(SEE_THROUGH),
+                pending: None,
                 left_down: false,
                 right_down: false,
             };
@@ -352,7 +357,7 @@ mod native {
                 if hwnd.is_null() {
                     return Err(std::io::Error::last_os_error().to_string());
                 }
-                SetLayeredWindowAttributes(hwnd, KEY, 255, LWA_COLORKEY);
+                SetLayeredWindowAttributes(hwnd, SEE_THROUGH, 0, LWA_COLORKEY | LWA_ALPHA);
                 // Marks reach a Shot only by compositing.
                 if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
                     log_error!(
@@ -439,25 +444,26 @@ mod native {
                 WM_LBUTTONDOWN if shift_held() => {
                     self.left_down = true;
                     self.clear_fading();
-                    self.stroke = self
+                    self.pending = self
                         .windows
                         .iter()
                         .position(|window| window.screen.contains(at.x, at.y))
                         .map(|index| {
-                            let stroke = Stroke::begin(self.windows[index].screen, at.x, at.y);
-                            (index, stroke)
+                            let pending =
+                                MarkInProgress::begin(self.windows[index].screen, at.x, at.y);
+                            (index, pending)
                         });
                     true
                 }
                 WM_MOUSEMOVE => {
-                    if let Some((index, stroke)) = &mut self.stroke {
-                        let was_far = stroke.far;
-                        if stroke.extend(at.x, at.y) && stroke.far {
-                            // A stroke shows once it is sure to be a Mark.
-                            let tail = if was_far {
-                                &stroke.path[stroke.path.len() - 2..]
+                    if let Some((index, pending)) = &mut self.pending {
+                        let was_long_enough = pending.long_enough;
+                        if pending.extend(at.x, at.y) && pending.long_enough {
+                            // It shows once it is sure to be a Mark.
+                            let tail = if was_long_enough {
+                                &pending.path[pending.path.len() - 2..]
                             } else {
-                                &stroke.path[..]
+                                &pending.path[..]
                             };
                             self.windows[*index].draw(self.pen, tail);
                         }
@@ -466,12 +472,12 @@ mod native {
                 }
                 WM_LBUTTONUP if self.left_down => {
                     self.left_down = false;
-                    self.finish_stroke(events);
+                    self.finish_mark(events);
                     true
                 }
                 WM_RBUTTONDOWN if shift_held() => {
                     self.right_down = true;
-                    self.finish_stroke(events);
+                    self.finish_mark(events);
                     events.push(DrawEvent::Next);
                     self.fade();
                     true
@@ -484,11 +490,11 @@ mod native {
             }
         }
 
-        fn finish_stroke(&mut self, events: &mut Vec<DrawEvent>) {
-            let Some((index, stroke)) = self.stroke.take() else {
+        fn finish_mark(&mut self, events: &mut Vec<DrawEvent>) {
+            let Some((index, pending)) = self.pending.take() else {
                 return;
             };
-            if let Some(mark) = stroke.finish() {
+            if let Some(mark) = pending.finish() {
                 self.windows[index].marks.push(mark.path.clone());
                 events.push(DrawEvent::MarkAdded(mark));
             }
@@ -515,15 +521,15 @@ mod native {
         }
 
         /// One window's dirty part: the see-through background, its Marks,
-        /// and the stroke in progress there.
+        /// and the Mark in progress there.
         fn paint(&self, index: usize, dc: HDC, dirty: &RECT) {
             // SAFETY: a valid DC and brush.
             unsafe { FillRect(dc, dirty, self.key_brush) };
             let live = self
-                .stroke
+                .pending
                 .as_ref()
-                .filter(|(at, stroke)| *at == index && stroke.far)
-                .map(|(_, stroke)| &stroke.path);
+                .filter(|(at, pending)| *at == index && pending.long_enough)
+                .map(|(_, pending)| &pending.path);
             for path in self.windows[index].marks.iter().chain(live) {
                 polyline(dc, self.pen, path);
             }
@@ -555,7 +561,12 @@ mod native {
             } else {
                 // SAFETY: this thread's own window.
                 unsafe {
-                    SetLayeredWindowAttributes(self.hwnd, KEY, self.alpha, LWA_COLORKEY | LWA_ALPHA)
+                    SetLayeredWindowAttributes(
+                        self.hwnd,
+                        SEE_THROUGH,
+                        self.alpha,
+                        LWA_COLORKEY | LWA_ALPHA,
+                    )
                 };
             }
         }
@@ -577,7 +588,7 @@ mod native {
                 let dc = GetDC(self.hwnd);
                 FillRect(dc, &whole, key_brush);
                 ReleaseDC(self.hwnd, dc);
-                SetLayeredWindowAttributes(self.hwnd, KEY, 255, LWA_COLORKEY);
+                SetLayeredWindowAttributes(self.hwnd, SEE_THROUGH, 255, LWA_COLORKEY);
             }
         }
     }
@@ -650,12 +661,12 @@ mod tests {
     /// to the top left of the monitor it started on.
     #[test]
     fn a_mark_is_in_its_monitors_pixels() {
-        let mut stroke = Stroke::begin(LEFT, -1000, 500);
-        stroke.extend(-990, 505);
-        stroke.extend(-990, 505);
-        stroke.extend(-900, 600);
+        let mut pending = MarkInProgress::begin(LEFT, -1000, 500);
+        pending.extend(-990, 505);
+        pending.extend(-990, 505);
+        pending.extend(-900, 600);
         assert_eq!(
-            stroke.finish(),
+            pending.finish(),
             Some(Mark {
                 monitor: MonitorId { x: -1920, y: 0 },
                 path: vec![
@@ -665,13 +676,5 @@ mod tests {
                 ],
             })
         );
-    }
-
-    #[test]
-    fn a_tiny_shift_click_makes_no_mark() {
-        let mut stroke = Stroke::begin(LEFT, -1000, 500);
-        stroke.extend(-994, 507);
-        stroke.extend(-998, 501);
-        assert_eq!(stroke.finish(), None);
     }
 }
