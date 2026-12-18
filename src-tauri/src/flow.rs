@@ -172,6 +172,11 @@ pub fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let mut controller = Controller { phase: Phase::Idle };
             let mut session: Option<(mpsc::Sender<Instant>, Arc<AtomicBool>)> = None;
             for event in receiver {
+                // Draw mode has its own session, beside dictation.
+                if event == HotkeyEvent::DrawHotkey {
+                    crate::draw::on_hotkey(&app);
+                    continue;
+                }
                 let before = controller.phase;
                 let now = Instant::now();
                 let action = controller.on_event(event, busy.is_busy(), now);
@@ -287,7 +292,7 @@ fn run_session(
         if cancelled.load(Ordering::Acquire) {
             return;
         }
-        let overlay = crate::overlay::begin_processing(app);
+        let overlay = crate::overlay::begin_processing(app, crate::overlay::PillMode::Hold);
         let ending = finish_session_with_error(
             app,
             Err(recording.err().expect("checked error")),
@@ -675,7 +680,7 @@ fn dictation_ending(
     }
 }
 
-fn active_provider(settings: &Settings) -> Result<Arc<dyn SttProvider>, ProviderError> {
+pub(crate) fn active_provider(settings: &Settings) -> Result<Arc<dyn SttProvider>, ProviderError> {
     registry::get(&settings.active_provider).ok_or_else(|| {
         ProviderError::MissingConfig(format!("Unknown provider: {}", settings.active_provider))
     })

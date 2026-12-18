@@ -317,9 +317,16 @@ pub fn has_failed_clip(app: &tauri::AppHandle) -> bool {
 
 /// Retry driven from the pill or the tray: shows the spinner, pastes, then the
 /// pill settles on a check or a cross (with another Retry button).
+/// The gate comes before the pill: while busy (a Draw session included) the
+/// pill on screen stays as it is.
 pub fn retry_with_pill(app: &tauri::AppHandle) -> Result<(), String> {
-    let overlay = crate::overlay::begin_processing(app);
-    let result = retry_last_failed(app, true);
+    let state = app.state::<DictationState>();
+    let Some(guard) = state.try_begin() else {
+        return busy(app);
+    };
+    let overlay = crate::overlay::begin_processing(app, crate::overlay::PillMode::Hold);
+    let result = retry_admitted(app, true);
+    drop(guard);
     let retry = has_failed_clip(app);
     overlay.finish(match result {
         Ok(()) => crate::overlay::Ending::Done,
@@ -337,9 +344,18 @@ pub fn retry_last_failed(app: &tauri::AppHandle, paste: bool) -> Result<(), Stri
     // newer failure can land while the clip is taken (PARLA-109).
     let state = app.state::<DictationState>();
     let Some(_guard) = state.try_begin() else {
-        notify_info(app, "Busy, try again");
-        return Err("Busy, try again".into());
+        return busy(app);
     };
+    retry_admitted(app, paste)
+}
+
+fn busy(app: &tauri::AppHandle) -> Result<(), String> {
+    notify_info(app, "Busy, try again");
+    Err("Busy, try again".into())
+}
+
+/// The caller holds the dictation gate.
+fn retry_admitted(app: &tauri::AppHandle, paste: bool) -> Result<(), String> {
     let failed = app.state::<LastFailedClip>();
     let saved = match take_failed(&failed) {
         Some(saved) => saved,

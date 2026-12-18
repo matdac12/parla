@@ -8,6 +8,7 @@ pub mod command_mode;
 mod commands;
 pub mod dim;
 mod dns;
+mod draw;
 pub mod failure;
 mod flow;
 pub mod focus_probe;
@@ -138,6 +139,8 @@ pub fn run() {
             commands::history::clear_history,
             commands::card::card_bounds,
             commands::card::card_action,
+            commands::draw::draw_next,
+            commands::draw::draw_cancel,
             commands::failure::retry_last_failed,
             commands::failure::dismiss_failure_pill,
             commands::failure::retry_to_history,
