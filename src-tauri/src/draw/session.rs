@@ -14,7 +14,7 @@ use crate::{
     timing::DictationRecord,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard,
@@ -203,6 +203,12 @@ impl Ports for AppPorts {
                 .insert(super::shot::new_session_folder(&self.app)?),
         };
         super::shot::take(dir, point, marks)
+    }
+
+    fn discard_shot(&mut self, shot: &Path) {
+        if let Err(error) = std::fs::remove_file(shot) {
+            log_error!("Cannot delete the Shot {}: {error}", shot.display());
+        }
     }
 
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>) {

@@ -15,6 +15,8 @@ struct Fake {
     heard: Vec<i16>,
     /// Each Shot taken: its Point and the Marks drawn onto it.
     shots: Vec<(PointId, Vec<Mark>)>,
+    /// Shots deleted from disk again.
+    discarded: Vec<PathBuf>,
     transcribing: Vec<PointId>,
     clipboard: Vec<String>,
     rows: Vec<DictationRecord>,
@@ -59,6 +61,9 @@ impl Ports for Fake {
         }
         self.shots.push((point, marks.to_vec()));
         Ok(shot(point))
+    }
+    fn discard_shot(&mut self, shot: &Path) {
+        self.discarded.push(shot.into());
     }
     fn transcribe(&mut self, point: PointId, _clip: Arc<RecoveryAudio>) {
         self.transcribing.push(point);
@@ -187,7 +192,7 @@ fn finish_right_after_next_takes_no_extra_shot() {
     controller.on_event(DrawEvent::Finish);
     assert_eq!(controller.ports.shots[1], (2, vec![mark()]));
     // Noise after the last Next (the hotkey's own keys) that the engine
-    // finds no words in makes no Point.
+    // finds no words in makes no Point, and its Shot leaves the disk.
     let mut controller = session(1);
     controller.on_event(DrawEvent::Next);
     controller.ports.heard = speech(1);
@@ -198,6 +203,7 @@ fn finish_right_after_next_takes_no_extra_shot() {
         controller.ports.clipboard,
         [r"[Shot 1: C:\draw\session\1.png] the header overlaps"]
     );
+    assert_eq!(controller.ports.discarded, [shot(2)]);
     assert_eq!(
         controller.ports.pill.last(),
         Some(&Pill::Copied {
@@ -211,6 +217,7 @@ fn finish_right_after_next_takes_no_extra_shot() {
     controller.on_event(arrived(1, ""));
     assert!(controller.ports.clipboard.is_empty() && controller.ports.rows.is_empty());
     assert_eq!(controller.ports.pill.last(), Some(&Pill::NothingToCopy));
+    assert_eq!(controller.ports.discarded, [shot(1)]);
 }
 
 #[test]

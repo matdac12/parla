@@ -141,6 +141,8 @@ pub trait Ports {
     /// Takes `point`'s Shot of the monitor under the cursor, with the
     /// `marks` on that monitor drawn in, and saves it: its PNG's path.
     fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String>;
+    /// Deletes a Shot of a Point that is dropped.
+    fn discard_shot(&mut self, shot: &Path);
     /// Transcribes one Point's clip with the dictation engine. The answer
     /// comes back as `PointTranscriptArrived` or `PointTranscriptFailed`.
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>);
@@ -332,10 +334,15 @@ impl<P: Ports> Controller<P> {
             return;
         }
         self.phase = Phase::Over;
+        let ports = &mut self.ports;
         self.points.retain(|point| {
             let silent =
                 matches!(&point.transcript, Transcript::Text(words) if words.trim().is_empty());
-            !(point.unless_silent && silent)
+            let dropped = point.unless_silent && silent;
+            if let (true, Ok(shot)) = (dropped, &point.shot) {
+                ports.discard_shot(shot);
+            }
+            !dropped
         });
         let text = clipboard_text(&self.points);
         let mut record = self.record();
