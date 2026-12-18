@@ -233,6 +233,8 @@ impl Ports for AppPorts {
         }
     }
 
+    fn thumbnails(&mut self, _thumbnails: Vec<super::Thumbnail>) {}
+
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
         crate::inserter::copy_text(text)
     }
