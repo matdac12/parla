@@ -246,10 +246,23 @@ pub fn begin(app: &tauri::AppHandle, captions: bool, held: Duration) -> Overlay 
 }
 
 /// A Draw session's red pill (PARLA-115): shown at once and wide enough for
-/// its timer, Next and ✕, which take clicks. It never takes the focus.
+/// its timer, Point count, Next and ✕, which take clicks. It never takes the
+/// focus, and the session's Shots never show it.
 pub fn begin_draw(app: &tauri::AppHandle) -> Overlay {
+    exclude_from_capture(app, true);
     set_mode(app, PillMode::Draw);
     start(app, Size::Labelled, Duration::ZERO, true)
+}
+
+/// Hides the pill and the Card from screenshots and screen recording
+/// (Draw mode's Shots), or shows them there again. The window stays on
+/// screen either way. Only Draw sessions turn it on: dictation's pill can
+/// still be recorded for a demo. On Windows this is the display affinity
+/// `WDA_EXCLUDEFROMCAPTURE`.
+pub fn exclude_from_capture(app: &tauri::AppHandle, exclude: bool) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.set_content_protected(exclude);
+    }
 }
 
 /// The pill appears after `show_after`, unless the session ended first.
@@ -596,6 +609,11 @@ impl Overlay {
         self.metering.store(false, Ordering::Release);
         let _ = reveal(&self.app);
         let _ = self.app.emit_to(LABEL, "phase", "processing");
+    }
+
+    /// A Draw session's Point count, beside its timer.
+    pub fn draw_points(&self, count: usize) {
+        let _ = self.app.emit_to(LABEL, "draw-points", count);
     }
 
     /// A Draw session's `processing`: its buttons are gone, so clicks pass

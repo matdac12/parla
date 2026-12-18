@@ -225,6 +225,21 @@ body {
   font: 12px/16px "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
 }
+.draw-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: #ff5c5c;
+  color: #fff;
+  font: 600 11px/18px "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.draw-count[hidden] {
+  display: none;
+}
 .draw-button {
   display: grid;
   place-items: center;
@@ -339,6 +354,10 @@ body {
 .card[data-tag="command"] .card-tag i,
 .card[data-tag="reminder"] .card-tag i {
   background: #ff9f43;
+}
+/* A Draw session that copied with something failed: the Draw pill's red. */
+.card[data-tag="draw"] .card-tag i {
+  background: #ff5a52;
 }
 /* A reminder's 5 s countdown: one turn of a short arc, then the arc fills
    its circle. Rust closes the Card when it is full (CARD_COUNTDOWN and

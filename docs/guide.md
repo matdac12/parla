@@ -36,8 +36,8 @@ then **Home**, **History**, **Timings** and five settings pages.
   newest dictation failed, a banner offers **Retry** (while its recording is
   still saved) and **Dismiss** (hides it for that failure). Below are lifetime
   totals (words dictated, dictations, audio time, cost with the yearly projection
-  against Wispr Flow's $144) and the five most recent dictations and command
-  runs.
+  against Wispr Flow's $144) and the five most recent dictations, command
+  runs and Draw sessions.
 - **History** lists dictations newest first, grouped by day: time, transcript
   (two lines; click to expand), provider, audio length and word count, with
   **Copy** on hover. [Command runs](#command-mode-experimental) sit among them
@@ -45,21 +45,24 @@ then **Home**, **History**, **Timings** and five settings pages.
   shown in the Card**, **Answer shown in the Card**, **Opened <host>**,
   **Reminder set**, **Failed: …** or **Cancelled**; older rows may read **Reply pasted**), the
   LLM model and the instruction's audio length; **Copy** copies the reply
-  whenever there is one. A search box (transcripts and instructions) and an **All /
+  whenever there is one. [Draw sessions](#draw-mode) sit among them too, with
+  a red **Draw** tag: what the session copied, then the provider, the number
+  of Shots, the audio length, how long after finishing it was copied, and any
+  error; **Copy** copies the text again. A search box (transcripts and instructions) and an **All /
   Failed** filter narrow the loaded rows, new ones appear at the top as they
   finish, and **Show older** loads more (200 at a time, up to 2000). Failed
   dictations are red; the newest one, while its recording is still saved, has
   **Retry**, which transcribes the saved clip and adds the result to the list
   (nothing is pasted, since the focus is Parla itself). **Clear history…**
   truncates the file after a confirmation.
-- **Timings** shows the dictations among the loaded rows (command runs are left
-  out) as a latency log: median, fastest and slowest key-up-to-pasted tiles, one
+- **Timings** shows the dictations among the loaded rows (command runs and Draw
+  sessions are left out) as a latency log: median, fastest and slowest key-up-to-pasted tiles, one
   stacked bar per dictation (Ready, Transcribe, Paste; see [History](#history))
   with its total, and the full table behind **Table view**.
 
 The totals are kept in `stats.json` next to `history.jsonl`, so clearing the
 history does not reset them. A word is a whitespace-separated token of a
-transcript that was pasted successfully; failures, command runs and benchmark
+transcript that was pasted successfully; failures, command runs, Draw sessions and benchmark
 rows from older versions are not counted, so words, dictations and audio time are about dictation
 only. On first run the counters start from whatever is already in
 `history.jsonl`, by the same rules.
@@ -77,14 +80,16 @@ transcription of its instruction (billed like a dictation) and its LLM tokens:
 `tokens_in` and `tokens_out` × the model's list price per million tokens
 (`gpt-6-luna` $0.10 in and $0.50 out, checked 2026-10-17). Tokens count
 whenever the reply came back, even if the run then failed; a run cancelled
-before the reply has none. Models without a known price, for audio or tokens,
+before the reply has none. A Draw session adds its transcription, billed like
+a dictation. Models without a known price, for audio or tokens,
 are left out of the total and shown as a note. The yearly projection
 (cost per day since first use × 365) appears after 7 days. Counters written by
 older versions keep their words and get audio and cost from `history.jsonl`
 once.
 
 Settings are split into **Transcription** (provider, keys, models, local
-model), **Dictation & hotkey** (shortcut, the **Command mode** card, live
+model), **Dictation & hotkey** (shortcut, the **Command mode** card, the
+**Draw mode** card with the [Draw hotkey](#hotkey), live
 transcription and captions), **Other audio** ([dimming](#dimming-other-audio)),
 **Vocabulary** (recognition hints and local word replacements) and **Clipboard** (auto-send, Safety Net, restore delay). A **Startup
 and setup** card at the end of **Dictation & hotkey** holds
@@ -577,6 +582,50 @@ To probe a flaky case, `PARLA_EVAL_CASES=10,17` picks cases by index and
 `PARLA_EVAL_RUNS=10` sets the repeats. Time it only on the machine lock turn
 (see `AGENTS.md`). The grading itself is tested offline by `cargo test`.
 
+### Draw mode
+
+Draw mode is a third mode, with its own **Draw hotkey** (default
+**Win+Shift+D**), for talking an agent through what is on screen. One use of
+it is a **Draw session**: press the Draw hotkey to start, talk, press it again
+to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
+
+- The session records with the dictation engine (the active provider, cloud or
+  local), in one recording for the whole session.
+- A **red pill** shows the elapsed time, a **Next** button (it does nothing
+  yet, see [Coming next](#coming-next)) and an **✕**. The ✕ cancels: nothing
+  is copied and the recording is thrown away.
+- Finishing puts the transcript on the **clipboard**. Parla never pastes it:
+  click where it should go and press Ctrl+V. The pill says **Copied** for about
+  2 s. A session with nothing said copies nothing, says **Nothing to copy** and
+  leaves no history row. A failed transcription or copy shows the red cross.
+- A session stops at the 3-minute cap, like a dictation hold, and finishes as
+  if you had pressed the Draw hotkey.
+- While a session runs, the dictation and command hotkeys do nothing, and
+  **Esc** always reaches the app you are in: it never cancels a Draw session.
+  A Draw hotkey pressed during a dictation waits up to 2 s for it to finish,
+  then gives up with a "Busy, try again" notification.
+- Each session is a `kind: "draw"` row in history: what it copied (`text`),
+  the number of Shots (`shots`), the audio length, `provider_returned` (finish
+  to transcript) and `pasted` (finish to clipboard), and the errors. The History page lists it with a red **Draw** tag.
+  Draw sessions never count toward words, dictations or audio; total cost adds
+  their transcription, like a dictation.
+
+#### Coming next
+
+Not built yet; these parts land with the next Draw mode releases:
+
+- **Mark**: hold Shift and drag with the left mouse button to draw on any
+  monitor. Marks stay until the next Next, then fade.
+- **Next**: Shift + right click (or the pill's Next button) closes a **Point**:
+  a **Shot** of the monitor with its Marks drawn in, plus the words said since
+  the previous Next. Finishing does an implicit Next.
+- The clipboard gets one line per Point, `[Shot N: <path>] <words>`, so the
+  agent can open each Shot.
+- Shots are PNG files in a `draw` folder in Parla's app data, kept 3 days.
+- A stack of numbered Shot thumbnails in the bottom left, each with an ✕ that
+  deletes its Point, and the pill showing the Point count.
+- A tray item, **Copy last draw again**.
+
 ## Providers and API keys
 
 The settings view lists every provider, whether it is ready, and lets you pick
@@ -820,6 +869,25 @@ With command mode off, the keyboard hook skips the command chord with one flag
 check per key. The card still shows the warning, but saving never rejects a
 command hotkey that is off, so it can't block a dictation rebind.
 
+The **Draw hotkey** (Settings → **Draw mode** card, `draw_hotkey`) starts and
+finishes a [Draw session](#draw-mode). It is an accelerator like the dictation
+hotkey, modifiers plus one key, default **Win+Shift+D** (it avoids Ctrl+Alt, the
+default dictation hold). Type it, or click **Record keys** and press it.
+Pressing it never starts a dictation or command hold. Saving rebinds it at
+once, with no restart. Save refuses it, with the reason under the field and
+nothing saved, if:
+
+- it is the dictation hotkey, or
+- its modifiers include the dictation hold's (with `Ctrl+Alt+Space`,
+  `Ctrl+Alt+D` would start a dictation before the D), or, while command mode
+  is on, the command hotkey's (with `LCtrl+Shift`, `Ctrl+Shift+D`).
+
+The check runs only when a save changes a hotkey, so a Draw hotkey that
+clashes since an upgrade never blocks other saves; it just stays unbound
+until you change it. A Draw hotkey that cannot be registered (an unsupported
+key) is saved with a warning under the field; the previous one stays active
+until Parla restarts, and from then on Draw mode has no hotkey until you fix it.
+
 On Windows the hotkey is a keyboard-only low-level hook that ignores injected
 input; Tauri's global-shortcut plugin merely reserves the accelerator. If the
 default is already taken at startup, Parla keeps running with a
@@ -832,9 +900,10 @@ Every completed dictation (success or failure) is appended as one JSON object pe
 line to **`%APPDATA%\com.matdac6.parla\history.jsonl`** on Windows
 (`~/.local/share/com.matdac6.parla/history.jsonl` on Linux). The file is
 append-only and written on a background thread after the paste, so it never
-blocks dictation. A `kind` field (`"dictation"` or `"command"`; `"benchmark"` on rows from
+blocks dictation. A `kind` field (`"dictation"`, `"command"` or `"draw"`; `"benchmark"` on rows from
 older versions, which are hidden) separates the kinds of row. Command rows (see
-[Command mode](#command-mode-experimental)) are listed in the main window next
+[Command mode](#command-mode-experimental)) and Draw rows (see
+[Draw mode](#draw-mode)) are listed in the main window next
 to dictations; the tray flyout shows dictations only.
 
 The main window's **History** page is the place to read and copy transcripts;

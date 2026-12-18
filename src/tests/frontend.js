@@ -33,6 +33,7 @@ mockIPC((command, args) => {
       auto_send: false, safety_net: false, streaming_enabled: true, live_captions: true, local_model: "",
       dim_other_audio: false, dim_audio_level: 50,
       command: { enabled: false, hotkey: "LCtrl+Shift", model: "", reasoning_effort: "none", reminders: false },
+      draw_hotkey: "Win+Shift+D",
       providers: {},
     };
     case "list_providers": return [{ id: "openai", display_name: "OpenAI", available: true, reason: null }, { id: "xai", display_name: "xAI Grok", available: true, reason: null }];
@@ -52,7 +53,11 @@ mockIPC((command, args) => {
     case "update_status": case "check_for_update": return updateStatus;
     case "dismiss_update": return (updateStatus = { ...updateStatus, dismissed: true });
     case "set_auto_update": return (updateStatus = { ...updateStatus, auto: args.auto });
-    case "save_settings": savedSettings = structuredClone(args.settings); return { warning: null };
+    case "save_settings":
+      // save_with's Draw clash refusal, as hotkey.rs words it.
+      if (args.settings.draw_hotkey === "Ctrl+Alt+D") throw "The Draw hotkey starts the dictation hotkey's hold";
+      savedSettings = structuredClone(args.settings);
+      return { warning: null };
     case "autostart_status": return structuredClone(autostart);
     case "set_autostart":
       if (args.enabled && autostart.shortcut) throw new Error("Parla.lnk in your Startup folder already starts Parla at login.");
@@ -201,6 +206,17 @@ await check("a full 2000-row history only adds one DOM row per dictation", async
   assert(added === 1 && days.contains(retained), `Expected one inserted row, got ${added}`);
   assert(rows().length === 2000, "Full list exceeded its cap");
 });
+await check("a Draw session row shows its text, Shot count and error", async () => {
+  await emit("dictation://recorded", {
+    ...records[0], id: "draw-1", kind: "draw", text: "this total is wrong\nmove the card right",
+    shots: 2, audio_ms: 12_000, pasted: 400, error: "Point 3: request timed out",
+  });
+  await until(() => firstRow().textContent.includes("this total is wrong"), "Draw row to render");
+  const meta = firstRow().querySelector(".mt").textContent;
+  assert(meta.includes("Draw") && meta.includes("2 Shots") && meta.includes("12.0 s"), `Draw meta was ${meta}`);
+  assert(meta.includes("Point 3: request timed out"), `Draw error missing from ${meta}`);
+  assert(document.getElementById("history-lede").textContent.includes("1 Draw session"), "Lede does not count Draw sessions");
+});
 await check("provider choice saves immediately and preserves unrelated draft edits", async () => {
   go("transcription");
   const delay = document.getElementById("delay");
@@ -234,6 +250,26 @@ await check("clipboard preference saves without modifying language detection", a
   assert(savedSettings?.auto_send === true, "Auto-send preference was not saved");
   assert(savedSettings.streaming_enabled === false && savedSettings.live_captions === false, "Live preferences were not saved independently");
   assert(!savedSettings.providers.openai?.language, "Language detection was changed");
+});
+await check("the Draw hotkey saves, and a refused one says why at the field", async () => {
+  go("dictation");
+  const field = document.getElementById("draw-hotkey");
+  const warning = document.getElementById("draw-hotkey-warning");
+  assert(field.value === "Win+Shift+D", `Draw hotkey loaded as ${field.value}`);
+  field.value = "Win+Shift+E";
+  field.dispatchEvent(new Event("input"));
+  document.getElementById("settings-form").requestSubmit();
+  await settle();
+  assert(savedSettings?.draw_hotkey === "Win+Shift+E", "Draw hotkey was not saved");
+  field.value = "Ctrl+Alt+D";
+  field.dispatchEvent(new Event("input"));
+  document.getElementById("settings-form").requestSubmit();
+  await settle();
+  assert(savedSettings.draw_hotkey === "Win+Shift+E", "A refused Draw hotkey was kept");
+  assert(!warning.hidden && warning.textContent.includes("dictation hotkey's hold"), `Field warning was "${warning.textContent}"`);
+  field.value = "Win+Shift+E";
+  field.dispatchEvent(new Event("input"));
+  assert(warning.hidden, "The warning outlived the edit that fixed it");
 });
 // Only this window clears history since the History window was retired
 // (PARLA-59), so the check clears it here.

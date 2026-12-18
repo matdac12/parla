@@ -1,9 +1,10 @@
 //! One Draw session at a time, on its own thread: the controller with the
-//! real ports (recorder, dictation provider, clipboard, history, red Pill).
+//! real ports (recorder, Shots, dictation provider, clipboard, history, red
+//! Pill).
 //! The session takes the dictation gate, so no dictation, command run or
 //! retry overlaps it, and while it runs the keyboard hook hears only the
 //! Draw hotkey. It never arms Esc: Esc always reaches the focused app.
-use super::{Controller, DrawEvent, Pill, PointId, Ports};
+use super::{Controller, DrawEvent, Mark, Pill, PointId, Ports};
 use crate::{
     log::log_error,
     overlay::{Ending, Overlay, PillMode},
@@ -13,6 +14,7 @@ use crate::{
     timing::DictationRecord,
 };
 use std::{
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard,
@@ -109,6 +111,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         recorder: None,
         overlay: None,
         drawing: None,
+        session_folder: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
     // Once the cap has fired, wait without a limit (Duration::MAX is a plain recv).
@@ -142,6 +145,17 @@ struct AppPorts {
     overlay: Option<Overlay>,
     /// The drawing overlay and its mouse hook, only while the Pill records.
     drawing: Option<super::drawing_overlay::DrawingOverlay>,
+    /// The session's folder for its Shots, made at the first one.
+    session_folder: Option<PathBuf>,
+}
+
+impl Drop for AppPorts {
+    /// The session is over: the Pill shows up in screenshots again, and
+    /// Shots past their three days go.
+    fn drop(&mut self) {
+        crate::overlay::exclude_from_capture(&self.app, false);
+        super::clean_old_sessions(&self.app);
+    }
 }
 
 impl Ports for AppPorts {
@@ -166,6 +180,13 @@ impl Ports for AppPorts {
         Ok(())
     }
 
+    fn cut_recording(&mut self) -> RecoveryAudio {
+        match &self.recorder {
+            Some(recorder) => recorder.cut_raw(),
+            None => crate::clip::Clip::new(Vec::new()).into(),
+        }
+    }
+
     fn stop_recording(&mut self) -> RecoveryAudio {
         match self.recorder.take() {
             Some(recorder) => recorder.stop_raw(),
@@ -175,6 +196,22 @@ impl Ports for AppPorts {
 
     fn discard_recording(&mut self) {
         drop(self.stop_recording());
+    }
+
+    fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
+        let dir = match &self.session_folder {
+            Some(dir) => dir,
+            None => self
+                .session_folder
+                .insert(super::shot::new_session_folder(&self.app)?),
+        };
+        super::shot::take(dir, point, marks)
+    }
+
+    fn discard_shot(&mut self, shot: &Path) {
+        if let Err(error) = std::fs::remove_file(shot) {
+            log_error!("Cannot delete the Shot {}: {error}", shot.display());
+        }
     }
 
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>) {
@@ -205,25 +242,35 @@ impl Ports for AppPorts {
     }
 
     fn pill(&mut self, pill: Pill) {
-        if pill != Pill::Recording {
+        if !matches!(pill, Pill::Recording | Pill::Points(_)) {
             self.drawing = None;
         } else if self.drawing.is_none() {
             self.drawing = super::drawing_overlay::show();
         }
         match pill {
             Pill::Recording => self.overlay = Some(crate::overlay::begin_draw(&self.app)),
+            Pill::Points(count) => {
+                if let Some(overlay) = &self.overlay {
+                    overlay.draw_points(count);
+                }
+            }
             Pill::Transcribing => {
                 if let Some(overlay) = &self.overlay {
                     overlay.draw_processing();
                 }
             }
-            Pill::Copied { shots } => {
+            Pill::Copied { shots, failed } => {
                 let label = match shots {
                     0 => "Copied".to_owned(),
                     1 => "Copied, 1 Shot".to_owned(),
                     shots => format!("Copied, {shots} Shots"),
                 };
-                self.settle(|overlay| overlay.finish_draw(&label));
+                self.settle(|overlay| match failed {
+                    None => overlay.finish_draw(&label),
+                    Some(failed) => {
+                        overlay.finish(Ending::Card(crate::card::Card::draw_failed(label, failed)))
+                    }
+                });
             }
             Pill::NothingToCopy => self.settle(|overlay| overlay.finish_draw("Nothing to copy")),
             Pill::Failed => self.settle(|overlay| overlay.finish(Ending::Failed { retry: false })),

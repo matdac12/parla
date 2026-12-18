@@ -35,6 +35,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls"] }
 cpal = "0.18"
 hound = "3.5"
+# Draw mode's Shots; already in the tree via tauri's icon code.
+png = "0.18"
 ringbuf = "0.5"
 rubato = "5.0"
 # Tauri defaults minus "compression": the ~90 KB frontend does not need brotli.
