@@ -247,6 +247,30 @@
                 <p id="traccia-warning" class="hint capture-hint" hidden></p>
               </div>
             </section>
+            <section class="card" id="draw-card">
+              <h2>Draw mode</h2>
+              <div class="field">
+                <label for="draw-hotkey">Draw hotkey</label>
+                <div class="hotkey-row">
+                  <input
+                    id="draw-hotkey"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Win+Shift+D"
+                    aria-describedby="draw-hotkey-warning draw-hotkey-hint"
+                  />
+                  <button type="button" id="draw-capture" class="secondary">Record keys</button>
+                </div>
+                <p id="draw-hotkey-warning" class="hint capture-hint" role="status" aria-live="polite" hidden></p>
+                <p id="draw-hotkey-hint" class="hint">
+                  Press it to start a Draw session (red pill) and talk; press it again to finish, and Parla copies the transcript
+                  to the clipboard without pasting it. Modifiers plus one key (default <code>Win+Shift+D</code>). It cannot be the
+                  dictation hotkey, and its modifiers cannot include the dictation hold's or the command hotkey's: with
+                  <code>Ctrl+Alt+Space</code>, <code>Ctrl+Alt+D</code> would start a dictation first. It applies on save.
+                </p>
+              </div>
+            </section>
             <section class="card">
               <h2>While I speak</h2>
               <div class="field">

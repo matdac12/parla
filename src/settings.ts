@@ -106,6 +106,9 @@ const els = {
   commandHotkey: byId<HTMLInputElement>("command-hotkey"),
   commandCapture: byId<HTMLButtonElement>("command-capture"),
   commandWarning: byId<HTMLParagraphElement>("command-hotkey-warning"),
+  drawHotkey: byId<HTMLInputElement>("draw-hotkey"),
+  drawCapture: byId<HTMLButtonElement>("draw-capture"),
+  drawWarning: byId<HTMLParagraphElement>("draw-hotkey-warning"),
   commandModel: byId<HTMLInputElement>("command-model"),
   commandEffort: byId<HTMLSelectElement>("command-effort"),
   commandReminders: byId<HTMLInputElement>("command-reminders"),
@@ -189,6 +192,7 @@ function updateDirty(): void {
   renderCommandAvailability();
   // Re-checks the command hotkey only when it or the dictation hotkey changed.
   void checkCommandHotkey();
+  clearStaleDrawWarning();
   const dirty = JSON.stringify(state.settings) !== state.baseline;
   els.save.disabled = saving || switchingProvider || !dirty;
   els.discard.disabled = els.save.disabled;
@@ -676,6 +680,29 @@ function showCommandWarning(text: string | null): void {
   els.commandWarning.hidden = text === null;
 }
 
+/** The hotkeys of the save whose Draw hotkey was refused (or not applied):
+ *  its message stays at the field until one of them changes. */
+let drawRefusedFor = "";
+
+function drawHotkeys(settings: Settings): string {
+  return JSON.stringify([settings.draw_hotkey, settings.hotkey, settings.command.enabled, settings.command.hotkey]);
+}
+
+/** save_with refuses a Draw hotkey that clashes with the dictation or command
+ *  hotkey; say so next to the field, not only in the Save bar. */
+function showDrawRefusal(submitted: Settings, message: string, saved: boolean): boolean {
+  if (!message.includes("Draw hotkey")) return false;
+  drawRefusedFor = drawHotkeys(submitted);
+  showCaptureHint(drawCapture, saved ? message : `${message}, so nothing was saved. Pick another Draw hotkey.`);
+  return true;
+}
+
+function clearStaleDrawWarning(): void {
+  if (drawRefusedFor === "" || !state.settings || drawHotkeys(state.settings) === drawRefusedFor) return;
+  drawRefusedFor = "";
+  clearCaptureHint(drawCapture);
+}
+
 let commandCaptureActive = false;
 /** Every modifier pressed since the hold began; recorded on the first release. */
 const commandHeld = new Set<string>();
@@ -742,30 +769,44 @@ function startCommandCapture(): void {
   window.addEventListener("keyup", onCommandCaptureKey, true);
 }
 
-let captureActive = false;
-
-function showCaptureHint(text: string): void {
-  els.captureHint.textContent = text;
-  els.captureHint.hidden = false;
+/** A "Record keys" button for an accelerator setting (a key plus modifiers):
+ *  the dictation hotkey or the Draw hotkey. */
+interface AcceleratorCapture {
+  input: HTMLInputElement;
+  button: HTMLButtonElement;
+  hint: HTMLParagraphElement;
+  key: "hotkey" | "draw_hotkey";
 }
 
-function clearCaptureHint(): void {
-  els.captureHint.textContent = "";
-  els.captureHint.hidden = true;
+const dictationCapture: AcceleratorCapture = { input: els.hotkey, button: els.capture, hint: els.captureHint, key: "hotkey" };
+const drawCapture: AcceleratorCapture = { input: els.drawHotkey, button: els.drawCapture, hint: els.drawWarning, key: "draw_hotkey" };
+let capturing: AcceleratorCapture | null = null;
+
+function showCaptureHint(target: AcceleratorCapture, text: string): void {
+  target.hint.textContent = text;
+  target.hint.hidden = false;
+}
+
+function clearCaptureHint(target: AcceleratorCapture): void {
+  target.hint.textContent = "";
+  target.hint.hidden = true;
 }
 
 function stopCapture(): void {
-  if (!captureActive) return;
-  captureActive = false;
-  els.capture.textContent = "Record keys";
-  els.capture.classList.remove("capturing");
-  clearCaptureHint();
+  if (!capturing) return;
+  const target = capturing;
+  capturing = null;
+  target.button.textContent = "Record keys";
+  target.button.classList.remove("capturing");
+  clearCaptureHint(target);
   window.removeEventListener("keydown", onCaptureKey, true);
 }
 
 function onCaptureKey(event: KeyboardEvent): void {
   event.preventDefault();
   event.stopPropagation();
+  const target = capturing;
+  if (!target) return;
   if (event.key === "Escape") {
     stopCapture();
     return;
@@ -774,6 +815,7 @@ function onCaptureKey(event: KeyboardEvent): void {
   if (MODIFIER_CODES.has(event.code)) return;
   if (!SUPPORTED_KEYS.has(event.code)) {
     showCaptureHint(
+      target,
       `“${event.code}” is not supported. Use letters, digits, F1–F12, arrows, or punctuation.`,
     );
     return;
@@ -785,19 +827,20 @@ function onCaptureKey(event: KeyboardEvent): void {
   if (event.metaKey) parts.push("Super");
   parts.push(event.code);
   const accelerator = parts.join("+");
-  els.hotkey.value = accelerator;
-  if (state.settings) state.settings.hotkey = accelerator;
+  target.input.value = accelerator;
+  if (state.settings) state.settings[target.key] = accelerator;
   updateDirty();
   stopCapture();
 }
 
-function startCapture(): void {
-  if (captureActive) return;
+function startCapture(target: AcceleratorCapture): void {
+  if (capturing === target) return;
+  stopCapture();
   stopCommandCapture();
-  captureActive = true;
-  els.capture.textContent = "Press keys… (Esc cancels)";
-  els.capture.classList.add("capturing");
-  clearCaptureHint();
+  capturing = target;
+  target.button.textContent = "Press keys… (Esc cancels)";
+  target.button.classList.add("capturing");
+  clearCaptureHint(target);
   window.addEventListener("keydown", onCaptureKey, true);
 }
 
@@ -846,6 +889,7 @@ async function save(): Promise<void> {
     state.baseline = JSON.stringify(submitted);
     renderReplacements(submitted.replacements);
     if (result.warning) {
+      showDrawRefusal(submitted, result.warning, true);
       setStatus(result.warning, "warning");
     } else {
       setStatus("Settings saved.", "success");
@@ -853,7 +897,8 @@ async function save(): Promise<void> {
     await refreshProviders();
     await refreshParakeetStatus?.();
   } catch (error) {
-    setStatus(String(error), "error");
+    const message = String(error);
+    setStatus(showDrawRefusal(submitted, message, false) ? `Not saved: ${message}.` : message, "error");
   } finally {
     saving = false;
     renderProviderRadios();
@@ -897,7 +942,7 @@ async function onSettingsChanged(): Promise<void> {
   // Text being edited keeps what was typed (spaces, blank lines), not its parsed value.
   const texts = [
     [els.hotkey, "hotkey"], [els.delay, "restore_delay_ms"], [els.vocabulary, "vocabulary"],
-    [els.commandHotkey, "command"], [els.commandModel, "command"],
+    [els.commandHotkey, "command"], [els.commandModel, "command"], [els.drawHotkey, "draw_hotkey"],
   ] as const;
   const typed = texts.map(([input]) => input.value);
   const keepReplacements = touched.has("replacements");
@@ -996,6 +1041,7 @@ function fillForm(settings: Settings, updateReplacements = true): void {
   els.commandModel.value = settings.command.model || DEFAULT_COMMAND_MODEL;
   els.commandEffort.value = settings.command.reasoning_effort;
   els.commandReminders.checked = settings.command.reminders;
+  els.drawHotkey.value = settings.draw_hotkey;
 }
 
 function wireForm(): void {
@@ -1012,6 +1058,11 @@ function wireForm(): void {
   els.hotkey.addEventListener("input", () => {
     if (!state.settings) return;
     state.settings.hotkey = els.hotkey.value.trim();
+    updateDirty();
+  });
+  els.drawHotkey.addEventListener("input", () => {
+    if (!state.settings) return;
+    state.settings.draw_hotkey = els.drawHotkey.value.trim();
     updateDirty();
   });
   els.commandEnabled.addEventListener("change", () => {
@@ -1053,7 +1104,8 @@ function wireForm(): void {
     if (Number.isFinite(value)) state.settings.restore_delay_ms = value;
     updateDirty();
   });
-  els.capture.addEventListener("click", startCapture);
+  els.capture.addEventListener("click", () => startCapture(dictationCapture));
+  els.drawCapture.addEventListener("click", () => startCapture(drawCapture));
   els.autoSend.addEventListener("change", () => {
     if (!state.settings) return;
     state.settings.auto_send = els.autoSend.checked;

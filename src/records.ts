@@ -27,6 +27,9 @@ export interface DictationRecord {
   reply?: string;
   /** A `shown` command reply's kind (PARLA-81); `kind` is the row's origin. */
   reply_kind?: "edit" | "answer";
+  /** A Draw session's Shot count (`kind: "draw"`); its `text` is what
+   *  finishing copied. */
+  shots?: number;
 }
 
 /** How a command run ended. `opened` is the open_url tool (PARLA-65);
@@ -110,6 +113,9 @@ export interface Settings {
    *  `reminders` is the create_reminder tool, which needs `providers.traccia`
    *  (`base_url`, `token`). */
   command: { enabled: boolean; hotkey: string; model: string; reasoning_effort: string; reminders: boolean };
+  /** Starts and finishes a Draw session; an accelerator like the dictation
+   *  hotkey (default "Win+Shift+D"). */
+  draw_hotkey: string;
   providers: Record<string, Record<string, unknown>>;
 }
 

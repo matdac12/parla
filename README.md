@@ -54,6 +54,7 @@ or local (the Parakeet model, about 640 MB), and tell me the hotkeys from the RE
 | Hold **Ctrl+Alt** | Record while held, paste on release |
 | Tap **Ctrl+Alt+Space** | Hands-free: record until you press **Ctrl+Alt** again |
 | **Esc** | Cancel the recording, or the paste that's about to happen |
+| Tap **Win+Shift+D** | Draw mode: start a Draw session; tap again to copy its transcript |
 
 You can change the hotkeys in Settings. WebView2 is required; it's preinstalled
 on Windows 11, and the installer fetches it on Windows 10 if it's missing.
@@ -72,6 +73,10 @@ on Windows 11, and the installer fetches it on Windows 10 if it's missing.
   providers as hints.
 - **Command mode (experimental, off by default).** A separate hotkey sends
   spoken instructions to an LLM. Dictation never goes through it.
+- **Draw mode (in progress).** A third hotkey starts a Draw session under a
+  red pill: talk, press it again, and the raw transcript goes on the
+  clipboard for you to paste into an agent chat. Marking the screen and
+  Shots of each point are [coming next](docs/guide.md#coming-next).
 
 API keys are stored in plain text in
 `%APPDATA%\com.matdac6.parla\settings.json`. Audio goes only to the provider

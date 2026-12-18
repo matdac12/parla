@@ -160,6 +160,7 @@ function wireRetry(button: HTMLButtonElement): void {
 
 const isCommand = (record: DictationRecord): boolean => record.kind === "command";
 const isDictation = (record: DictationRecord): boolean => record.kind === "dictation";
+const isDraw = (record: DictationRecord): boolean => record.kind === "draw";
 
 /** What a command run did. A missing or unreadable `url` still reads well. */
 function commandOutcome(record: DictationRecord): string {
@@ -190,6 +191,7 @@ function commandOutcome(record: DictationRecord): string {
 function rowParts(record: DictationRecord): { text: string; meta: HTMLDivElement; copy: string | undefined } {
   const ok = record.error === null;
   const meta = el("div", "mt");
+  if (isDraw(record)) return drawParts(record, meta);
   if (!isCommand(record)) {
     const parts = [providerName(record.provider_id), seconds(record.audio_ms)];
     if (ok) parts.push(`${number.format(wordCount(record.text))} words`);
@@ -205,6 +207,19 @@ function rowParts(record: DictationRecord): { text: string; meta: HTMLDivElement
     ` · ${rest.join(" · ")}`,
   );
   return { text: record.text.trim() || "No instruction", meta, copy: record.reply };
+}
+
+/** A Draw session under a red tag: what finishing copied, its Shots, the
+ *  speech length and finish-to-clipboard time. A Point that failed still
+ *  leaves the copied text, so its error sits in the meta line. */
+function drawParts(record: DictationRecord, meta: HTMLDivElement): { text: string; meta: HTMLDivElement; copy: string | undefined } {
+  const copied = record.text.trim();
+  const parts = [providerName(record.provider_id), plural(record.shots ?? 0, "Shot"), seconds(record.audio_ms)];
+  if (record.pasted !== null) parts.push(`copied in ${seconds(record.pasted)}`);
+  meta.append(el("span", "tag draw", "Draw"), parts.join(" · "));
+  if (copied !== "" && record.error !== null) meta.append(" · ", el("span", "bad", record.error));
+  const text = copied || (record.error === null ? "Nothing copied" : `Failed: ${record.error}`);
+  return { text, meta, copy: copied || undefined };
 }
 
 /** `today` is set on Home, where rows are not grouped by day: older rows
@@ -318,9 +333,11 @@ function renderHistory(retryable: DictationRecord | undefined): void {
 
   const count = records.length;
   const commands = records.filter(isCommand).length;
-  const kept = [plural(count - commands, "dictation")];
+  const draws = records.filter(isDraw).length;
+  const kept = [plural(count - commands - draws, "dictation")];
   if (commands > 0) kept.push(plural(commands, "command run"));
-  const what = kept.join(" and ");
+  if (draws > 0) kept.push(plural(draws, "Draw session"));
+  const what = kept.length > 1 ? `${kept.slice(0, -1).join(", ")} and ${kept[kept.length - 1]}` : kept[0];
   lede.textContent = count >= limit ? `The newest ${what} kept on this PC.` : `${what} kept on this PC.`;
   empty.hidden = shown.length > 0;
   empty.textContent = count === 0
@@ -458,7 +475,7 @@ void getVersion().then((version) => {
 
 const listeners = [listen<string>("navigate", (event) => show(toPage(event.payload))),
 listen<DictationRecord>("dictation://recorded", (event) => {
-  if (!isDictation(event.payload) && !isCommand(event.payload)) return;
+  if (!isDictation(event.payload) && !isCommand(event.payload) && !isDraw(event.payload)) return;
   records = [event.payload, ...records.filter((record) => record.id !== event.payload.id)].slice(0, limit);
   render();
 }),

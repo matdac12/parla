@@ -3,11 +3,15 @@
 use crate::history::{History, DEFAULT_LIMIT};
 use tauri::Manager;
 
-/// Dictations, and with `commands` command runs too (the main window's list;
-/// the tray flyout shows dictations only). Benchmark rows written before the
-/// benchmark window was removed (PARLA-109) stay hidden.
+/// Dictations, and with `commands` command runs and Draw sessions too (the
+/// main window's list; the tray flyout shows dictations only). Benchmark rows
+/// written before the benchmark window was removed (PARLA-109) stay hidden.
 const DICTATIONS: &[&str] = &["dictation"];
-const DICTATIONS_AND_COMMANDS: &[&str] = &["dictation", crate::timing::COMMAND_KIND];
+const ALL_MODES: &[&str] = &[
+    "dictation",
+    crate::timing::COMMAND_KIND,
+    crate::timing::DRAW_KIND,
+];
 
 /// Newest-first history rows. `limit` defaults to `DEFAULT_LIMIT` and is
 /// capped by `History::load_recent`, so the file never has to fit in memory.
@@ -19,7 +23,7 @@ pub async fn get_history(
 ) -> Result<Vec<crate::timing::DictationRecord>, String> {
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
     let kinds = if commands.unwrap_or(false) {
-        DICTATIONS_AND_COMMANDS
+        ALL_MODES
     } else {
         DICTATIONS
     };
