@@ -413,7 +413,23 @@ impl Hotkey {
     /// A failed registration preserves the current binding. Rebinding during a
     /// hold is rejected so it cannot manufacture a release (and a test paste).
     pub fn set_shortcut(&self, accelerator: &str) -> Result<(), String> {
-        let shortcut = parse_shortcut(accelerator)?;
+        self.rebind(
+            parse_shortcut(accelerator)?,
+            |state| &mut state.shortcut,
+            |app, state| update_tooltip(app, state.shortcut.is_some()),
+        )
+    }
+
+    /// Binds `shortcut` into `slot` on the main thread, then runs `after`.
+    fn rebind(
+        &self,
+        shortcut: Shortcut,
+        slot: fn(&mut Registration) -> &mut Option<Shortcut>,
+        after: fn(&AppHandle, &Registration),
+    ) -> Result<(), String> {
+        if *slot(&mut self.state.lock().unwrap_or_else(|e| e.into_inner())) == Some(shortcut) {
+            return Ok(());
+        }
         let app = self.app.clone();
         let state = self.state.clone();
         let (reply, response) = mpsc::channel();
@@ -422,13 +438,8 @@ impl Hotkey {
         // could otherwise deadlock registration against its own callback.
         self.app
             .run_on_main_thread(move || {
-                let result = replace_shortcut(&app, &state, shortcut, |state| &mut state.shortcut);
-                let enabled = state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .shortcut
-                    .is_some();
-                update_tooltip(&app, enabled);
+                let result = replace_shortcut(&app, &state, shortcut, slot);
+                after(&app, &state.lock().unwrap_or_else(|e| e.into_inner()));
                 let _ = reply.send(result);
             })
             .map_err(|e| e.to_string())?;
@@ -455,18 +466,11 @@ impl Hotkey {
     /// key from the focused app, as for the dictation shortcut; a failure
     /// keeps the current binding.
     pub fn set_draw_shortcut(&self, draw: &str, dictation: &str) -> Result<(), String> {
-        let shortcut = parse_draw_hotkey(draw, dictation)?;
-        let app = self.app.clone();
-        let state = self.state.clone();
-        let (reply, response) = mpsc::channel();
-        self.app
-            .run_on_main_thread(move || {
-                let result =
-                    replace_shortcut(&app, &state, shortcut, |state| &mut state.draw_shortcut);
-                let _ = reply.send(result);
-            })
-            .map_err(|e| e.to_string())?;
-        response.recv().map_err(|e| e.to_string())?
+        self.rebind(
+            parse_draw_hotkey(draw, dictation)?,
+            |state| &mut state.draw_shortcut,
+            |_, _| {},
+        )
     }
 
     /// While a Draw session runs, only the Draw hotkey counts.

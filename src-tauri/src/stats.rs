@@ -186,7 +186,7 @@ fn counted_words(record: &DictationRecord) -> Option<u64> {
 fn billed_usage(record: &DictationRecord) -> Vec<(String, &'static str)> {
     if !matches!(
         record.kind.as_str(),
-        "dictation" | "benchmark" | "command" | "draw"
+        "dictation" | "benchmark" | crate::timing::COMMAND_KIND | crate::timing::DRAW_KIND
     ) || record.text.trim().is_empty()
     {
         return Vec::new();

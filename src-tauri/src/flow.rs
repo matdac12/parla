@@ -292,7 +292,7 @@ fn run_session(
         if cancelled.load(Ordering::Acquire) {
             return;
         }
-        let overlay = crate::overlay::begin_processing(app);
+        let overlay = crate::overlay::begin_processing(app, crate::overlay::PillMode::Hold);
         let ending = finish_session_with_error(
             app,
             Err(recording.err().expect("checked error")),
@@ -680,7 +680,7 @@ fn dictation_ending(
     }
 }
 
-fn active_provider(settings: &Settings) -> Result<Arc<dyn SttProvider>, ProviderError> {
+pub(crate) fn active_provider(settings: &Settings) -> Result<Arc<dyn SttProvider>, ProviderError> {
     registry::get(&settings.active_provider).ok_or_else(|| {
         ProviderError::MissingConfig(format!("Unknown provider: {}", settings.active_provider))
     })

@@ -188,9 +188,8 @@ impl<P: Ports> Controller<P> {
             DrawEvent::MarkAdded(mark) => self.on_mark_added(mark),
             DrawEvent::Next => self.on_next(),
             DrawEvent::PointDeleted(point) => self.on_point_deleted(point),
-            DrawEvent::Finish => self.on_finish(),
+            DrawEvent::Finish | DrawEvent::CapReached => self.on_finish(),
             DrawEvent::Cancel => self.on_cancel(),
-            DrawEvent::CapReached => self.on_cap_reached(),
             DrawEvent::PointTranscriptArrived { point, text } => {
                 self.on_point_transcript(point, Transcript::Text(text))
             }
@@ -204,7 +203,6 @@ impl<P: Ports> Controller<P> {
         if self.phase != Phase::Idle {
             return;
         }
-        self.started_at = self.ports.wall_clock();
         match self.ports.start_recording() {
             Ok(()) => {
                 self.phase = Phase::Recording;
@@ -259,10 +257,6 @@ impl<P: Ports> Controller<P> {
         }
     }
 
-    fn on_cap_reached(&mut self) {
-        self.on_finish();
-    }
-
     fn on_point_transcript(&mut self, point: PointId, transcript: Transcript) {
         if let Some(point) = self
             .points
@@ -308,41 +302,36 @@ impl<P: Ports> Controller<P> {
         let mut record = self.record();
         record.provider_returned = self.offset_now();
         record.text = text.clone();
-        let failures: Vec<&str> = self
+        let mut errors: Vec<String> = self
             .points
             .iter()
             .filter_map(|point| match &point.transcript {
-                Transcript::Failed(error) => Some(error.as_str()),
+                Transcript::Failed(error) => Some(error.clone()),
                 _ => None,
             })
             .collect();
-        record.error = (!failures.is_empty()).then(|| failures.join("; "));
-        if text.is_empty() {
+        let pill = if text.is_empty() {
             // An empty session leaves no row, like a silent dictation.
-            if record.error.is_some() {
-                self.ports.record(record);
-                self.ports.pill(Pill::Failed);
-            } else {
+            if errors.is_empty() {
                 self.ports.pill(Pill::NothingToCopy);
+                return;
             }
-            return;
-        }
-        let pill = match self.ports.copy_text(&text) {
-            Ok(()) => {
-                record.pasted = self.offset_now();
-                Pill::Copied {
-                    shots: record.shots.unwrap_or(0) as usize,
+            Pill::Failed
+        } else {
+            match self.ports.copy_text(&text) {
+                Ok(()) => {
+                    record.pasted = self.offset_now();
+                    Pill::Copied {
+                        shots: record.shots.unwrap_or(0) as usize,
+                    }
+                }
+                Err(error) => {
+                    errors.push(format!("Copy failed: {error}"));
+                    Pill::Failed
                 }
             }
-            Err(error) => {
-                let error = format!("Copy failed: {error}");
-                record.error = Some(match record.error {
-                    Some(failures) => format!("{failures}; {error}"),
-                    None => error,
-                });
-                Pill::Failed
-            }
         };
+        record.error = (!errors.is_empty()).then(|| errors.join("; "));
         self.ports.record(record);
         self.ports.pill(pill);
     }

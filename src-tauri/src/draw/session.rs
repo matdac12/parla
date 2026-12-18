@@ -7,7 +7,7 @@ use super::{Controller, DrawEvent, Pill, PointId, Ports};
 use crate::{
     log::log_error,
     overlay::{Ending, Overlay},
-    provider::{registry, Availability},
+    provider::Availability,
     recorder::{Recorder, RecoveryAudio},
     settings::{Settings, SharedSettings},
     timing::DictationRecord,
@@ -56,12 +56,11 @@ pub fn on_hotkey(app: &AppHandle) {
     }
 }
 
-/// An event for the running session (the Pill's Next and ✕). False when
-/// none runs.
-pub fn send(event: DrawEvent) -> bool {
-    current()
-        .as_ref()
-        .is_some_and(|(_, events)| events.send(event).is_ok())
+/// An event for the running session (the Pill's Next and ✕), if one runs.
+pub fn send(event: DrawEvent) {
+    if let Some((_, events)) = current().as_ref() {
+        let _ = events.send(event);
+    }
 }
 
 fn end(number: u64) {
@@ -106,21 +105,19 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         overlay: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
+    // Once the cap has fired, wait without a limit (Duration::MAX is a plain recv).
     let mut cap = Some(Instant::now() + crate::flow::HOLD_CAP);
     while !controller.is_over() {
-        let event = match cap {
-            Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                Ok(event) => event,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    cap = None;
-                    DrawEvent::CapReached
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            },
-            None => match receiver.recv() {
-                Ok(event) => event,
-                Err(_) => break,
-            },
+        let limit = cap.map_or(Duration::MAX, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        let event = match receiver.recv_timeout(limit) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                cap = None;
+                DrawEvent::CapReached
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         controller.on_event(event);
     }
@@ -228,9 +225,7 @@ impl AppPorts {
     /// failed) shows it now.
     fn settle(&mut self, finish: impl FnOnce(Overlay)) {
         let overlay = self.overlay.take().unwrap_or_else(|| {
-            let overlay = crate::overlay::begin_processing(&self.app);
-            crate::overlay::set_mode(&self.app, crate::overlay::PillMode::Draw);
-            overlay
+            crate::overlay::begin_processing(&self.app, crate::overlay::PillMode::Draw)
         });
         finish(overlay);
     }
@@ -242,8 +237,7 @@ fn transcribe(clip: &RecoveryAudio, settings: &Settings) -> Result<String, Strin
     if !clip.has_speech() {
         return Ok(String::new());
     }
-    let provider = registry::get(&settings.active_provider)
-        .ok_or_else(|| format!("Unknown provider: {}", settings.active_provider))?;
+    let provider = crate::flow::active_provider(settings).map_err(|error| error.to_string())?;
     if let Availability::Unavailable(reason) = provider.availability(settings) {
         return Err(reason);
     }

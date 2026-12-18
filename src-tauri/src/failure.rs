@@ -318,7 +318,7 @@ pub fn has_failed_clip(app: &tauri::AppHandle) -> bool {
 /// Retry driven from the pill or the tray: shows the spinner, pastes, then the
 /// pill settles on a check or a cross (with another Retry button).
 pub fn retry_with_pill(app: &tauri::AppHandle) -> Result<(), String> {
-    let overlay = crate::overlay::begin_processing(app);
+    let overlay = crate::overlay::begin_processing(app, crate::overlay::PillMode::Hold);
     let result = retry_last_failed(app, true);
     let retry = has_failed_clip(app);
     overlay.finish(match result {

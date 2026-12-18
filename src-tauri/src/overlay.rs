@@ -242,17 +242,18 @@ pub struct Overlay {
 /// microphone levels. `held` is how long they were already down.
 pub fn begin(app: &tauri::AppHandle, captions: bool, held: Duration) -> Overlay {
     let size = if captions { Size::Captions } else { Size::Pill };
-    start(app, size, held, false)
+    start(app, size, SHOW_DELAY.saturating_sub(held), false)
 }
 
 /// A Draw session's red pill (PARLA-115): shown at once and wide enough for
 /// its timer, Next and ✕, which take clicks. It never takes the focus.
 pub fn begin_draw(app: &tauri::AppHandle) -> Overlay {
     set_mode(app, PillMode::Draw);
-    start(app, Size::Labelled, SHOW_DELAY, true)
+    start(app, Size::Labelled, Duration::ZERO, true)
 }
 
-fn start(app: &tauri::AppHandle, size: Size, held: Duration, interactive: bool) -> Overlay {
+/// The pill appears after `show_after`, unless the session ended first.
+fn start(app: &tauri::AppHandle, size: Size, show_after: Duration, interactive: bool) -> Overlay {
     let captions = size == Size::Captions;
     let generation = next_session(app, "closed by the next session");
     let metering = Arc::new(AtomicBool::new(true));
@@ -271,7 +272,7 @@ fn start(app: &tauri::AppHandle, size: Size, held: Duration, interactive: bool) 
             let live =
                 || flag.load(Ordering::Acquire) && GENERATION.load(Ordering::Acquire) == generation;
             let step = Duration::from_millis(25);
-            for _ in 0..(SHOW_DELAY.saturating_sub(held).as_millis() / step.as_millis()) {
+            for _ in 0..(show_after.as_millis() / step.as_millis()) {
                 if !live() {
                     return;
                 }
@@ -303,11 +304,12 @@ fn set_interactive(app: &tauri::AppHandle, interactive: bool) {
 }
 
 /// Starts a session already in the transcribing phase (used by Retry).
-pub fn begin_processing(app: &tauri::AppHandle) -> Overlay {
+/// `mode` is Hold for a dictation (a retry), even right after an orange
+/// command pill.
+pub fn begin_processing(app: &tauri::AppHandle, mode: PillMode) -> Overlay {
     let generation = next_session(app, "closed by a retry");
     set_interactive(app, false);
-    // A retry is a dictation, even right after an orange command pill.
-    set_mode(app, PillMode::Hold);
+    set_mode(app, mode);
     configure(app, Size::Pill, generation);
     let overlay = Overlay {
         app: app.clone(),
@@ -644,17 +646,19 @@ impl Overlay {
 
     /// The check with `label` beside it, held a little longer to be read.
     pub fn finish_labelled(self, label: &str) {
-        Size::Labelled.apply(&self.app);
-        let _ = self.app.emit_to(LABEL, "label", label);
-        self.settle(true, Some(LABELLED_HOLD));
+        self.labelled(label, LABELLED_HOLD);
     }
 
     /// A Draw session's end: the check with "Copied" (or "Nothing to copy")
     /// for about 2 s.
     pub fn finish_draw(self, label: &str) {
+        self.labelled(label, DRAW_HOLD);
+    }
+
+    fn labelled(self, label: &str, hold: Duration) {
         Size::Labelled.apply(&self.app);
         let _ = self.app.emit_to(LABEL, "label", label);
-        self.settle(true, Some(DRAW_HOLD));
+        self.settle(true, Some(hold));
     }
 
     /// The check, or the cross, then hides the pill after `hold` (never, for
