@@ -21,8 +21,8 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-/// How long a Draw hotkey waits for the dictation gate: Ctrl+Alt+D first
-/// starts a dictation hold, which D cancels, and that run must wind down.
+/// How long a Draw hotkey waits for the dictation gate, so a dictation that
+/// is just pasting or a stray hold winding down does not refuse it.
 const ADMIT_WAIT: Duration = Duration::from_secs(2);
 
 /// The running session's events, with a number so a session that ended only

@@ -189,13 +189,14 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 
-/// Refuses a dictation hotkey equal to the Draw hotkey: the Draw hotkey would
-/// keep the key and the dictation one could not bind. A Draw hotkey that does
-/// not parse is left to `apply`, so it never blocks a save.
+/// Refuses a Draw hotkey that is the dictation hotkey, or whose modifiers
+/// would start the dictation or (armed) command hold first. A Draw hotkey
+/// that does not parse is left to `apply`, so it never blocks a save.
 pub fn check_draw_hotkey(settings: &Settings) -> Result<(), String> {
-    match crate::hotkey::parse_draw_hotkey(&settings.draw_hotkey, &settings.hotkey) {
-        Err(error) if error == crate::hotkey::DRAW_IS_DICTATION => Err(error),
-        _ => Ok(()),
+    let command = command_chord(settings).ok().flatten();
+    match crate::hotkey::draw_hotkey_clash(&settings.draw_hotkey, &settings.hotkey, command) {
+        Some(clash) => Err(clash),
+        None => Ok(()),
     }
 }
 
@@ -217,10 +218,15 @@ pub fn apply(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> 
     let hotkey = app
         .try_state::<crate::hotkey::Hotkey>()
         .ok_or("Hotkey listener is unavailable; restart Parla")?;
+    let command = command_chord(settings);
     // A Draw hotkey that cannot bind never blocks dictation.
-    let draw = hotkey.set_draw_shortcut(&settings.draw_hotkey, &settings.hotkey);
+    let draw = hotkey.set_draw_shortcut(
+        &settings.draw_hotkey,
+        &settings.hotkey,
+        command.as_ref().ok().copied().flatten(),
+    );
     hotkey.set_shortcut(&settings.hotkey)?;
-    match command_chord(settings) {
+    match command {
         Ok(chord) => {
             hotkey.set_command_chord(chord);
             draw
