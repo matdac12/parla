@@ -333,9 +333,7 @@ fn a_deleted_point_leaves_the_output_and_the_rest_renumber() {
         [thumbnail(1, 1), thumbnail(3, 2), thumbnail(4, 3)]
     );
 
-    // Finishing hides the stack.
     controller.on_event(DrawEvent::Finish);
-    assert!(controller.ports.thumbnails.is_empty());
     controller.on_event(arrived(3, "and this"));
     controller.on_event(arrived(4, "last one"));
     assert_eq!(

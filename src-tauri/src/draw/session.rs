@@ -260,6 +260,7 @@ impl Ports for AppPorts {
     fn pill(&mut self, pill: Pill) {
         if !matches!(pill, Pill::Recording | Pill::Points(_)) {
             self.drawing = None;
+            self.thumbnails = None;
         } else if self.drawing.is_none() {
             self.drawing = super::drawing_overlay::show();
         }

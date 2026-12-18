@@ -215,7 +215,7 @@ mod native {
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xffff) as i16 as i32;
                 let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-                if let Some(Some(point)) = with_state(|state| state.close_at(x, y)) {
+                if let Some(point) = with_state(|state| state.close_at(x, y)).flatten() {
                     draw::send(DrawEvent::PointDeleted(point));
                 }
                 0
@@ -253,9 +253,8 @@ mod native {
         images: HashMap<PointId, Image>,
         /// Top to bottom: newest first.
         items: Vec<Item>,
-        /// The oldest Shots not shown, and their badge.
-        folded: usize,
-        fold: RECT,
+        /// How many of the oldest Shots are not shown, and their badge.
+        fold: Option<(usize, RECT)>,
         size: (i32, i32),
         /// The window's top left on the screen.
         origin: (i32, i32),
@@ -314,8 +313,7 @@ mod native {
                 font: null_mut(),
                 images: HashMap::new(),
                 items: Vec::new(),
-                folded: 0,
-                fold: RECT::default(),
+                fold: None,
                 size: (0, 0),
                 origin: (0, 0),
                 taking_clicks: false,
@@ -360,24 +358,21 @@ mod native {
             let width = self.px(WIDTH);
             self.images
                 .retain(|point, _| thumbnails.iter().any(|shot| shot.point == *point));
-            let newest: Vec<&Thumbnail> = thumbnails.iter().rev().take(SHOWN).collect();
-            for shot in &newest {
-                if let Entry::Vacant(slot) = self.images.entry(shot.point) {
-                    match load(&shot.shot, width - 2 * border) {
-                        Ok(image) => {
-                            slot.insert(image);
-                        }
-                        Err(error) => {
-                            log_error!("No thumbnail for the Shot {}: {error}", shot.shot.display())
-                        }
-                    }
-                }
-            }
             self.items.clear();
             let mut top = 0;
-            for shot in newest {
-                let Some(image) = self.images.get(&shot.point) else {
-                    continue;
+            for shot in thumbnails.iter().rev().take(SHOWN) {
+                let image = match self.images.entry(shot.point) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => match load(&shot.shot, width - 2 * border) {
+                        Ok(image) => slot.insert(image),
+                        Err(error) => {
+                            log_error!(
+                                "No thumbnail for the Shot {}: {error}",
+                                shot.shot.display()
+                            );
+                            continue;
+                        }
+                    },
                 };
                 let frame = RECT {
                     left: 0,
@@ -405,16 +400,17 @@ mod native {
                 });
                 top = frame.bottom + gap;
             }
-            self.folded = thumbnails.len().saturating_sub(SHOWN);
-            if self.folded > 0 {
-                self.fold = RECT {
+            let folded = thumbnails.len().saturating_sub(SHOWN);
+            self.fold = (folded > 0).then(|| {
+                let badge = RECT {
                     left: 0,
                     top,
                     right: width,
                     bottom: top + self.px(FOLD_HEIGHT),
                 };
-                top = self.fold.bottom + gap;
-            }
+                top = badge.bottom + gap;
+                (folded, badge)
+            });
             let height = top - gap;
             // SAFETY: plain Win32 calls on this thread's window and a local.
             unsafe {
@@ -525,9 +521,9 @@ mod native {
                 fill(buffer_dc, &item.close, DARK);
                 self.cross(buffer_dc, item.close);
             }
-            if self.folded > 0 {
-                fill(buffer_dc, &self.fold, DARK);
-                text(buffer_dc, &format!("+{}", self.folded), self.fold);
+            if let Some((folded, badge)) = self.fold {
+                fill(buffer_dc, &badge, DARK);
+                text(buffer_dc, &format!("+{folded}"), badge);
             }
             BitBlt(hdc, 0, 0, width, height, buffer_dc, 0, 0, SRCCOPY);
             SelectObject(buffer_dc, old_font);
@@ -655,7 +651,7 @@ mod native {
                 let count = (rows.len() * columns.len()) as u32;
                 let [red, green, blue] = sum.map(|total| (total / count) as u8);
                 // The see-through colour itself would show what is below.
-                let red = if (red, green, blue) == (255, 0, 255) {
+                let red = if rgb(red, green, blue) == SEE_THROUGH {
                     254
                 } else {
                     red

@@ -157,7 +157,8 @@ pub trait Ports {
     /// Transcribes one Point's clip with the dictation engine. The answer
     /// comes back as `PointTranscriptArrived` or `PointTranscriptFailed`.
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>);
-    /// Shows the thumbnail stack with these Shots, oldest first; none hides it.
+    /// Shows the thumbnail stack with these Shots, oldest first; none hides
+    /// it, and so does the Pill leaving Recording and its Point count.
     fn thumbnails(&mut self, thumbnails: Vec<Thumbnail>);
     /// Writes the clipboard once; nothing is pasted or restored.
     fn copy_text(&mut self, text: &str) -> Result<(), String>;
@@ -304,7 +305,6 @@ impl<P: Ports> Controller<P> {
         }
         let finished = self.ports.now();
         let clip = self.ports.stop_recording();
-        self.ports.thumbnails(Vec::new());
         self.finished = Some(finished);
         self.audio_ready = Some(timing::offset_ms(finished, self.ports.now()));
         // Sound with no Mark may be only noise (the hotkey's own keys): its
@@ -321,7 +321,6 @@ impl<P: Ports> Controller<P> {
     fn on_cancel(&mut self) {
         if self.phase == Phase::Recording {
             self.ports.discard_recording();
-            self.ports.thumbnails(Vec::new());
         }
         if self.phase != Phase::Over {
             self.phase = Phase::Over;
