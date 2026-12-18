@@ -3,7 +3,8 @@
 //! (ADR 0001). The Draw session controller here is driven by `DrawEvent`s
 //! only, through `Ports`, so it runs in tests without real input, capture or
 //! engines; `session` wires it to the hotkey, recorder, provider and pill,
-//! and `shot` takes the Shots.
+//! `shot` takes the Shots, and `last` copies the last session again from
+//! the tray.
 //!
 //! Each event has its own handler, so the next pieces plug in apart: Next
 //! cuts the recording and makes a Point with its Shot (`on_next`), the
@@ -11,11 +12,13 @@
 //! `PointDeleted`.
 
 pub(crate) mod drawing_overlay;
+mod last;
 mod session;
 mod shot;
 #[cfg(test)]
 mod tests;
 
+pub use last::copy_again;
 pub use session::{on_hotkey, send};
 pub use shot::clean_old_sessions;
 
@@ -443,6 +446,16 @@ fn clipboard_text(points: &[Point]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\r\n")
+}
+
+/// The Shot paths in a `clipboard_text`, read back from its markers; a Shot
+/// is always `N.png` (`shot::take`).
+fn shot_paths(text: &str) -> impl Iterator<Item = &Path> {
+    text.lines().filter_map(|line| {
+        let path = line.strip_prefix("[Shot ")?.split_once(": ")?.1;
+        let end = path.find(".png]")? + ".png".len();
+        Some(Path::new(&path[..end]))
+    })
 }
 
 /// Each Point with its Shot's marker number and path: 1, 2, ... over the

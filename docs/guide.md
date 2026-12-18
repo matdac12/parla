@@ -155,6 +155,8 @@ so it costs nothing while closed.
   it as `clips/test.wav` in the app data directory, and reveals the file in
   Explorer.
 - **Copy last transcription** — puts the newest dictation's text on the clipboard.
+- **Copy last draw again** — puts the newest [Draw session](#draw-mode)'s
+  text back on the clipboard while its Shots still exist.
 - **Retry last failed dictation** — enabled only while a recovery clip exists.
 - **Quit Parla** — exits Parla.
 
@@ -591,13 +593,33 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
 
 - The session records with the dictation engine (the active provider, cloud or
   local), in one recording for the whole session.
-- A **red pill** shows the elapsed time, a **Next** button (it does nothing
-  yet, see [Coming next](#coming-next)) and an **✕**. The ✕ cancels: nothing
-  is copied and the recording is thrown away.
-- Finishing puts the transcript on the **clipboard**. Parla never pastes it:
-  click where it should go and press Ctrl+V. The pill says **Copied** for about
-  2 s. A session with nothing said copies nothing, says **Nothing to copy** and
-  leaves no history row. A failed transcription or copy shows the red cross.
+- A **red pill** shows the elapsed time, the number of Points so far, a
+  **Next** button and an **✕**. The ✕ cancels: nothing is copied and the
+  recording is thrown away.
+- **Mark**: hold Shift and drag with the left mouse button to draw on any
+  monitor. A Shift+click that barely moves makes no Mark. Without Shift the
+  mouse works as usual. Marks stay until the next Next, then fade.
+- **Next**: Shift + right click (or the pill's Next button) closes a **Point**:
+  a **Shot** of the monitor with its Marks drawn in, plus the words said since
+  the previous Next. Next with no Mark takes a plain Shot. The pill and the
+  layer the Marks are drawn on never appear in a Shot. Each Point is
+  transcribed as soon as it closes.
+- Finishing does an implicit Next when something is open (a Mark, or speech
+  since the last Next), then puts the Points on the **clipboard**, one line
+  each, in order: `[Shot N: <path>] <words>`, with the Shot's absolute path,
+  so the agent you paste into can open each Shot. Parla never pastes it: click
+  where it should go and press Ctrl+V. The pill says **Copied, N Shots** for
+  about 2 s. A Point whose words failed keeps its Shot, as
+  `[Shot N: <path>] (transcription failed)`, and the Card says what failed. A
+  session with nothing said and no Shot copies nothing, says
+  **Nothing to copy** and leaves no history row. A failed copy shows the red
+  cross.
+- Shots are PNG files in a `draw` folder in Parla's app data
+  (`%APPDATA%\com.matdac6.parla\draw\`), one folder per session, kept 3 days.
+- **Copy last draw again** in the tray menu puts the newest Draw session's
+  text back on the clipboard, also after a restart (it reads the session's
+  history row). Once its Shots are gone after the 3 days, it copies nothing
+  and a notification says so.
 - A session stops at the 3-minute cap, like a dictation hold, and finishes as
   if you had pressed the Draw hotkey.
 - While a session runs, the dictation and command hotkeys do nothing, and
@@ -612,19 +634,10 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
 
 #### Coming next
 
-Not built yet; these parts land with the next Draw mode releases:
+Not built yet; this part lands with the next Draw mode release:
 
-- **Mark**: hold Shift and drag with the left mouse button to draw on any
-  monitor. Marks stay until the next Next, then fade.
-- **Next**: Shift + right click (or the pill's Next button) closes a **Point**:
-  a **Shot** of the monitor with its Marks drawn in, plus the words said since
-  the previous Next. Finishing does an implicit Next.
-- The clipboard gets one line per Point, `[Shot N: <path>] <words>`, so the
-  agent can open each Shot.
-- Shots are PNG files in a `draw` folder in Parla's app data, kept 3 days.
 - A stack of numbered Shot thumbnails in the bottom left, each with an ✕ that
-  deletes its Point, and the pill showing the Point count.
-- A tray item, **Copy last draw again**.
+  deletes its Point.
 
 ## Providers and API keys
 

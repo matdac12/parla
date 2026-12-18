@@ -16,11 +16,12 @@ use tauri::{
 
 /// The right-click menu, top to bottom, as `(id, label)`. The first item is
 /// the default (bold on Windows). History and Timings live in the app window.
-const MENU: [(&str, &str); 6] = [
+const MENU: [(&str, &str); 7] = [
     ("open", "Open Parla"),
     ("settings", "Settings…"),
     ("test_mic", "Test mic (3 s)"),
     ("copy_last", "Copy last transcription"),
+    ("copy_last_draw", "Copy last draw again"),
     (RETRY, "Retry last failed dictation"),
     ("quit", "Quit Parla"),
 ];
@@ -69,6 +70,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
             "settings" => open_app(app, "settings"),
             "test_mic" => run_test_mic(app),
             "copy_last" => copy_last_transcription(app),
+            "copy_last_draw" => crate::draw::copy_again(app),
             RETRY => crate::commands::failure::retry_from_tray(app.clone()),
             "quit" => app.exit(0),
             _ => {}
@@ -674,7 +676,7 @@ mod menu_tests {
     use super::MENU;
 
     #[test]
-    fn right_click_menu_is_the_six_items_with_open_first() {
+    fn right_click_menu_is_the_seven_items_with_open_first() {
         let labels: Vec<_> = MENU.iter().map(|&(_, label)| label).collect();
         assert_eq!(
             labels,
@@ -683,6 +685,7 @@ mod menu_tests {
                 "Settings…",
                 "Test mic (3 s)",
                 "Copy last transcription",
+                "Copy last draw again",
                 "Retry last failed dictation",
                 "Quit Parla",
             ]
