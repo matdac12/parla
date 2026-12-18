@@ -5,6 +5,7 @@ use crate::draw::{self, DrawEvent};
 #[tauri::command]
 pub fn draw_next() {
     draw::send(DrawEvent::Next);
+    draw::drawing_overlay::fade();
 }
 
 /// ✕: cancels the session; nothing is copied.

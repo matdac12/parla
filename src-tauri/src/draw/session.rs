@@ -108,6 +108,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         events,
         recorder: None,
         overlay: None,
+        drawing: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
     // Once the cap has fired, wait without a limit (Duration::MAX is a plain recv).
@@ -139,6 +140,8 @@ struct AppPorts {
     events: mpsc::Sender<DrawEvent>,
     recorder: Option<Arc<Recorder>>,
     overlay: Option<Overlay>,
+    /// The drawing overlay and its mouse hook, only while the Pill records.
+    drawing: Option<super::drawing_overlay::DrawingOverlay>,
 }
 
 impl Ports for AppPorts {
@@ -202,6 +205,11 @@ impl Ports for AppPorts {
     }
 
     fn pill(&mut self, pill: Pill) {
+        if pill != Pill::Recording {
+            self.drawing = None;
+        } else if self.drawing.is_none() {
+            self.drawing = super::drawing_overlay::show();
+        }
         match pill {
             Pill::Recording => self.overlay = Some(crate::overlay::begin_draw(&self.app)),
             Pill::Transcribing => {
