@@ -89,5 +89,5 @@ One piece of feedback in a Draw session: a Shot plus the words said since the pr
 _Avoid_: item, feedback, step, note
 
 **Shot marker**:
-The `[Shot N]` that opens each Point's words in the pasted text.
+The `[Shot N: <path>]` that opens each Point's line in the pasted text, with the Shot's absolute path.
 _Avoid_: image tag, placeholder, reference

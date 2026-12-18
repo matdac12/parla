@@ -34,6 +34,8 @@ the installer.
   is for a human dictating, not for agents.
 - sccache caches dependencies machine-wide (user `~/.cargo/config.toml`). Never
   set `CARGO_TARGET_DIR` as an env var (0 % hits); use `--target-dir` if you must.
+- Live checks of the running app use a debug build. A release build takes about
+  10 minutes; build one only for timed measurements.
 
 ## Shared machine
 
@@ -43,6 +45,9 @@ the installer.
   his recordings). Tests use `src-tauri/tests/fixtures/hello.wav`.
 - After touching the hotkey hook or the recorder, ask Mattia to check by hand:
   the first syllable is captured, AltGr typing works, Esc passes through when idle.
+- The keyboard and mouse hooks ignore injected input (SendInput) on purpose. To
+  drive a live check with synthetic input, use a local test-only switch and
+  never commit it. Send synthetic clicks only to windows you opened.
 
 ## Workflow
 
