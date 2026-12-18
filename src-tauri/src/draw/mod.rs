@@ -157,8 +157,8 @@ pub trait Ports {
     /// Transcribes one Point's clip with the dictation engine. The answer
     /// comes back as `PointTranscriptArrived` or `PointTranscriptFailed`.
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>);
-    /// Shows the thumbnail stack with these Shots, oldest first; none hides
-    /// it, and so does the Pill leaving Recording and its Point count.
+    /// Shows the thumbnail stack with these Shots, oldest first; an empty
+    /// list hides it. The stack also goes once the session stops recording.
     fn thumbnails(&mut self, thumbnails: Vec<Thumbnail>);
     /// Writes the clipboard once; nothing is pasted or restored.
     fn copy_text(&mut self, text: &str) -> Result<(), String>;

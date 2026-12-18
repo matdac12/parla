@@ -38,6 +38,7 @@ mod native {
         ptr::{null, null_mut},
         sync::mpsc,
         thread::JoinHandle,
+        time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -82,6 +83,12 @@ mod native {
     const BADGE: i32 = 22;
     const FOLD_HEIGHT: i32 = 24;
     const FONT_HEIGHT: i32 = 13;
+    /// The ✕'s strokes: their width, and their gap to the button's edge.
+    const CROSS_WIDTH: i32 = 2;
+    const CROSS_INSET: i32 = 7;
+    /// After a ✕, the next thumbnail's ✕ can slide under the cursor: clicks
+    /// this soon after are ignored, so a double click deletes one Point.
+    const CLICK_PAUSE: Duration = Duration::from_millis(500);
     /// The see-through colour: never drawn, so the gaps show what is below.
     const SEE_THROUGH: COLORREF = rgb(255, 0, 255);
     /// The Marks' red, also the Draw Pill's.
@@ -202,6 +209,7 @@ mod native {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => 1,
             WM_PAINT => {
+                // SAFETY: the window's own paint cycle, on its thread.
                 let mut paint: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut paint);
                 with_state(|state| state.paint(hdc));
@@ -215,26 +223,27 @@ mod native {
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xffff) as i16 as i32;
                 let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-                if let Some(point) = with_state(|state| state.close_at(x, y)).flatten() {
+                if let Some(point) = with_state(|state| state.click(x, y)).flatten() {
                     draw::send(DrawEvent::PointDeleted(point));
                 }
                 0
             }
+            // SAFETY: the default handling, with Windows' own arguments.
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
     }
 
     /// A Shot shrunk to its thumbnail.
-    struct Image {
-        bitmap: HBITMAP,
+    struct Bitmap {
+        handle: HBITMAP,
         width: i32,
         height: i32,
     }
 
-    impl Drop for Image {
+    impl Drop for Bitmap {
         fn drop(&mut self) {
             // SAFETY: this thread made the bitmap; nothing has it selected.
-            unsafe { DeleteObject(self.bitmap) };
+            unsafe { DeleteObject(self.handle) };
         }
     }
 
@@ -250,9 +259,11 @@ mod native {
     struct State {
         hwnd: HWND,
         font: HFONT,
-        images: HashMap<PointId, Image>,
+        bitmaps: HashMap<PointId, Bitmap>,
         /// Top to bottom: newest first.
         items: Vec<Item>,
+        /// The last ✕ taken, for `CLICK_PAUSE`.
+        deleted_at: Option<Instant>,
         /// How many of the oldest Shots are not shown, and their badge.
         fold: Option<(usize, RECT)>,
         size: (i32, i32),
@@ -276,6 +287,8 @@ mod native {
     impl State {
         /// The hidden window, click-through and excluded from capture.
         unsafe fn new() -> Result<Self, String> {
+            // SAFETY: the caller is the stack's thread, which owns the window
+            // made here; the class name and font face outlive the calls.
             let class: Vec<u16> = "ParlaDrawThumbnails\0".encode_utf16().collect();
             let instance = GetModuleHandleW(null());
             // Fails harmlessly when an earlier session registered it.
@@ -311,8 +324,9 @@ mod native {
             let mut state = Self {
                 hwnd,
                 font: null_mut(),
-                images: HashMap::new(),
+                bitmaps: HashMap::new(),
                 items: Vec::new(),
+                deleted_at: None,
                 fold: None,
                 size: (0, 0),
                 origin: (0, 0),
@@ -356,19 +370,22 @@ mod native {
         fn show(&mut self, thumbnails: Vec<Thumbnail>) {
             let (border, gap, badge) = (self.px(BORDER), self.px(GAP), self.px(BADGE));
             let width = self.px(WIDTH);
-            self.images
-                .retain(|point, _| thumbnails.iter().any(|shot| shot.point == *point));
+            self.bitmaps
+                .retain(|point, _| thumbnails.iter().any(|shown| shown.point == *point));
             self.items.clear();
             let mut top = 0;
-            for shot in thumbnails.iter().rev().take(SHOWN) {
-                let image = match self.images.entry(shot.point) {
+            for thumbnail in thumbnails.iter().rev() {
+                if self.items.len() == SHOWN {
+                    break;
+                }
+                let bitmap = match self.bitmaps.entry(thumbnail.point) {
                     Entry::Occupied(slot) => slot.into_mut(),
-                    Entry::Vacant(slot) => match load(&shot.shot, width - 2 * border) {
-                        Ok(image) => slot.insert(image),
+                    Entry::Vacant(slot) => match load(&thumbnail.shot, width - 2 * border) {
+                        Ok(bitmap) => slot.insert(bitmap),
                         Err(error) => {
                             log_error!(
                                 "No thumbnail for the Shot {}: {error}",
-                                shot.shot.display()
+                                thumbnail.shot.display()
                             );
                             continue;
                         }
@@ -377,13 +394,13 @@ mod native {
                 let frame = RECT {
                     left: 0,
                     top,
-                    right: image.width + 2 * border,
-                    bottom: top + image.height + 2 * border,
+                    right: bitmap.width + 2 * border,
+                    bottom: top + bitmap.height + 2 * border,
                 };
                 let inner = (frame.left + border, frame.top + border);
                 self.items.push(Item {
-                    point: shot.point,
-                    number: shot.number,
+                    point: thumbnail.point,
+                    number: thumbnail.number,
                     frame,
                     number_box: RECT {
                         left: inner.0,
@@ -400,7 +417,8 @@ mod native {
                 });
                 top = frame.bottom + gap;
             }
-            let folded = thumbnails.len().saturating_sub(SHOWN);
+            // The older Shots, and any whose thumbnail could not be made.
+            let folded = thumbnails.len() - self.items.len();
             self.fold = (folded > 0).then(|| {
                 let badge = RECT {
                     left: 0,
@@ -447,6 +465,17 @@ mod native {
                 .map(|item| item.point)
         }
 
+        /// A click at this window pixel: the Point to delete, if it hit a ✕
+        /// outside `CLICK_PAUSE`.
+        fn click(&mut self, x: i32, y: i32) -> Option<PointId> {
+            let point = self.close_at(x, y)?;
+            if self.deleted_at.is_some_and(|at| at.elapsed() < CLICK_PAUSE) {
+                return None;
+            }
+            self.deleted_at = Some(Instant::now());
+            Some(point)
+        }
+
         /// Takes clicks only while the cursor is over a ✕.
         fn follow_cursor(&mut self) {
             let mut cursor = POINT { x: 0, y: 0 };
@@ -474,12 +503,14 @@ mod native {
 
         /// Draws everything into a buffer, then onto the window at once.
         unsafe fn paint(&self, hdc: HDC) {
+            // SAFETY: `hdc` is the window's paint DC on its thread; every GDI
+            // object made here is deselected and freed before returning.
             let (width, height) = self.size;
             let buffer_dc = CreateCompatibleDC(hdc);
             let buffer = CreateCompatibleBitmap(hdc, width, height);
-            let image_dc = CreateCompatibleDC(hdc);
-            if buffer_dc.is_null() || buffer.is_null() || image_dc.is_null() {
-                DeleteDC(image_dc);
+            let bitmap_dc = CreateCompatibleDC(hdc);
+            if buffer_dc.is_null() || buffer.is_null() || bitmap_dc.is_null() {
+                DeleteDC(bitmap_dc);
                 DeleteObject(buffer);
                 DeleteDC(buffer_dc);
                 return;
@@ -501,20 +532,20 @@ mod native {
             let border = self.px(BORDER);
             for item in &self.items {
                 fill(buffer_dc, &item.frame, RED);
-                if let Some(image) = self.images.get(&item.point) {
-                    let old_image = SelectObject(image_dc, image.bitmap);
+                if let Some(bitmap) = self.bitmaps.get(&item.point) {
+                    let old_bitmap = SelectObject(bitmap_dc, bitmap.handle);
                     BitBlt(
                         buffer_dc,
                         item.frame.left + border,
                         item.frame.top + border,
-                        image.width,
-                        image.height,
-                        image_dc,
+                        bitmap.width,
+                        bitmap.height,
+                        bitmap_dc,
                         0,
                         0,
                         SRCCOPY,
                     );
-                    SelectObject(image_dc, old_image);
+                    SelectObject(bitmap_dc, old_bitmap);
                 }
                 fill(buffer_dc, &item.number_box, DARK);
                 text(buffer_dc, &item.number.to_string(), item.number_box);
@@ -528,15 +559,17 @@ mod native {
             BitBlt(hdc, 0, 0, width, height, buffer_dc, 0, 0, SRCCOPY);
             SelectObject(buffer_dc, old_font);
             SelectObject(buffer_dc, old_buffer);
-            DeleteDC(image_dc);
+            DeleteDC(bitmap_dc);
             DeleteObject(buffer);
             DeleteDC(buffer_dc);
         }
 
         /// The ✕ as two white strokes, so it needs no font.
         unsafe fn cross(&self, hdc: HDC, rect: RECT) {
-            let inset = self.px(7);
-            let pen = CreatePen(PS_SOLID, self.px(2), WHITE);
+            // SAFETY: `hdc` is a live DC on this thread; the pen is
+            // deselected and freed before returning.
+            let inset = self.px(CROSS_INSET);
+            let pen = CreatePen(PS_SOLID, self.px(CROSS_WIDTH), WHITE);
             let old = SelectObject(hdc, pen);
             let (left, top) = (rect.left + inset, rect.top + inset);
             let (right, bottom) = (rect.right - inset, rect.bottom - inset);
@@ -550,12 +583,14 @@ mod native {
     }
 
     unsafe fn fill(hdc: HDC, rect: &RECT, colour: COLORREF) {
+        // SAFETY: `hdc` is a live DC; the brush is freed before returning.
         let brush = CreateSolidBrush(colour);
         FillRect(hdc, rect, brush);
         DeleteObject(brush);
     }
 
     unsafe fn text(hdc: HDC, text: &str, mut rect: RECT) {
+        // SAFETY: `hdc` is a live DC; `wide` outlives the call.
         let wide: Vec<u16> = text.encode_utf16().collect();
         DrawTextW(
             hdc,
@@ -567,7 +602,7 @@ mod native {
     }
 
     /// Reads a Shot's PNG and shrinks it to fit a `size` square.
-    fn load(path: &Path, size: i32) -> Result<Image, String> {
+    fn load(path: &Path, size: i32) -> Result<Bitmap, String> {
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -615,8 +650,8 @@ mod native {
                 return Err("Cannot make the thumbnail's bitmap".into());
             }
             std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), bgra.len());
-            Ok(Image {
-                bitmap,
+            Ok(Bitmap {
+                handle: bitmap,
                 width: target.0 as i32,
                 height: target.1 as i32,
             })
