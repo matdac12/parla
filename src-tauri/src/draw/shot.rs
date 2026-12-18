@@ -19,9 +19,9 @@ use tauri::Manager;
 /// How long Shots stay on disk, so a late paste still finds them.
 const KEEP: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
-/// A Mark's width at 100 % scaling, in pixels; scaled with the monitor.
+/// A Mark as the drawing overlay shows it: 4 physical pixels wide, this red.
 const MARK_WIDTH: f64 = 4.0;
-const MARK_RGB: [u8; 3] = [255, 32, 32];
+const MARK_RGB: [u8; 3] = [255, 40, 40];
 
 /// The folder holding every session's Shots, in the app data dir.
 pub fn folder(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -62,9 +62,8 @@ fn clean(folder: &Path, now: SystemTime) {
 /// Takes `point`'s Shot into `dir` (created if needed): `dir\<point>.png`.
 pub fn take(dir: &Path, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
     let mut grab = grab()?;
-    let width = (MARK_WIDTH * grab.scale).round().max(1.0) as i32;
     for mark in marks.iter().filter(|mark| mark.monitor == grab.monitor) {
-        draw(&mut grab.image, &mark.path, width);
+        draw(&mut grab.image, &mark.path);
     }
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
@@ -83,40 +82,35 @@ struct Image {
 
 struct Grab {
     monitor: MonitorId,
-    /// The monitor's scaling: 1.0 at 96 DPI.
-    scale: f64,
     image: Image,
 }
 
-/// One Mark's path as a red line `width` pixels wide; a single pixel is a dot.
-fn draw(image: &mut Image, path: &[Pixel], width: i32) {
-    let radius = width as f64 / 2.0;
+/// One Mark's path as a red line; a single pixel is a dot. A path that left
+/// the monitor (its pixels negative or past the edge) is clipped.
+fn draw(image: &mut Image, path: &[Pixel]) {
     let Some(first) = path.first() else {
         return;
     };
-    dot(image, first.x as f64, first.y as f64, radius);
+    dot(image, first.x as f64, first.y as f64);
     for pair in path.windows(2) {
         let (from, to) = (pair[0], pair[1]);
-        let (dx, dy) = ((to.x - from.x) as f64, (to.y - from.y) as f64);
-        let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as i32;
+        let (dx, dy) = (to.x as f64 - from.x as f64, to.y as f64 - from.y as f64);
+        let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as u32;
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
-            dot(
-                image,
-                from.x as f64 + dx * t,
-                from.y as f64 + dy * t,
-                radius,
-            );
+            dot(image, from.x as f64 + dx * t, from.y as f64 + dy * t);
         }
     }
 }
 
-/// A filled disc of `radius` around (`x`, `y`), clipped to the image.
-fn dot(image: &mut Image, x: f64, y: f64, radius: f64) {
+/// A filled disc `MARK_WIDTH` across around (`x`, `y`), clipped to the image.
+fn dot(image: &mut Image, x: f64, y: f64) {
+    let radius = MARK_WIDTH / 2.0;
     let reach = radius.ceil() as i32;
     let (cx, cy) = (x.round() as i32, y.round() as i32);
-    for py in (cy - reach).max(0)..=(cy + reach).min(image.height - 1) {
-        for px in (cx - reach).max(0)..=(cx + reach).min(image.width - 1) {
+    let rows = cy.saturating_sub(reach).max(0)..=cy.saturating_add(reach).min(image.height - 1);
+    for py in rows {
+        for px in cx.saturating_sub(reach).max(0)..=cx.saturating_add(reach).min(image.width - 1) {
             let (ox, oy) = (px as f64 - x, py as f64 - y);
             if ox * ox + oy * oy <= radius * radius {
                 let at = (py as usize * image.width as usize + px as usize) * 3;
@@ -156,10 +150,7 @@ fn grab() -> Result<Grab, String> {
             BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             SRCCOPY,
         },
-        UI::{
-            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::GetCursorPos,
-        },
+        UI::WindowsAndMessaging::GetCursorPos,
     };
 
     // SAFETY: plain Win32 calls on locals; every GDI object made here is
@@ -178,10 +169,6 @@ fn grab() -> Result<Grab, String> {
         }
         let rect = info.rcMonitor;
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-        let (mut dpi, mut _dpi_y) = (96u32, 96u32);
-        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _dpi_y) < 0 {
-            dpi = 96;
-        }
 
         let screen = GetDC(null_mut());
         if screen.is_null() {
@@ -225,7 +212,6 @@ fn grab() -> Result<Grab, String> {
                         x: rect.left,
                         y: rect.top,
                     },
-                    scale: dpi as f64 / 96.0,
                     image: Image { width, height, rgb },
                 })
             };
