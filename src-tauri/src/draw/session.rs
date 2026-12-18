@@ -110,6 +110,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         events,
         recorder: None,
         overlay: None,
+        drawing: None,
         session_folder: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
@@ -142,6 +143,8 @@ struct AppPorts {
     events: mpsc::Sender<DrawEvent>,
     recorder: Option<Arc<Recorder>>,
     overlay: Option<Overlay>,
+    /// The drawing overlay and its mouse hook, only while the Pill records.
+    drawing: Option<super::drawing_overlay::DrawingOverlay>,
     /// The session's folder for its Shots, made at the first one.
     session_folder: Option<PathBuf>,
 }
@@ -239,6 +242,11 @@ impl Ports for AppPorts {
     }
 
     fn pill(&mut self, pill: Pill) {
+        if !matches!(pill, Pill::Recording | Pill::Points(_)) {
+            self.drawing = None;
+        } else if self.drawing.is_none() {
+            self.drawing = super::drawing_overlay::show();
+        }
         match pill {
             Pill::Recording => self.overlay = Some(crate::overlay::begin_draw(&self.app)),
             Pill::Points(count) => {

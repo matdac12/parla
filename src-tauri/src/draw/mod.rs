@@ -10,6 +10,7 @@
 //! drawing overlay sends `MarkAdded` and `Next`, the thumbnail stack sends
 //! `PointDeleted`.
 
+pub(crate) mod drawing_overlay;
 mod session;
 mod shot;
 #[cfg(test)]
@@ -63,7 +64,6 @@ pub enum DrawEvent {
     /// The Draw hotkey with no session running.
     Start,
     /// The drawing overlay finished a Mark.
-    #[allow(dead_code, reason = "sent by the drawing overlay, still to come")]
     MarkAdded(Mark),
     /// Shift + right click, or the Pill's Next: closes the current Point.
     Next,
