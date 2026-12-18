@@ -3,8 +3,8 @@
 //! (ADR 0001). The Draw session controller here is driven by `DrawEvent`s
 //! only, through `Ports`, so it runs in tests without real input, capture or
 //! engines; `session` wires it to the hotkey, recorder, provider and pill,
-//! `shot` takes the Shots, and `last` copies the last session again from
-//! the tray.
+//! `shot` takes the Shots, `thumbnails` shows them, and `last` copies the
+//! last session again from the tray.
 //!
 //! Each event has its own handler, so the next pieces plug in apart: Next
 //! cuts the recording and makes a Point with its Shot (`on_next`), the
@@ -17,6 +17,7 @@ mod session;
 mod shot;
 #[cfg(test)]
 mod tests;
+mod thumbnails;
 
 pub use last::copy_again;
 pub use session::{on_hotkey, send};
@@ -71,7 +72,6 @@ pub enum DrawEvent {
     /// Shift + right click, or the Pill's Next: closes the current Point.
     Next,
     /// A thumbnail's ✕.
-    #[allow(dead_code, reason = "sent by the thumbnail stack, still to come")]
     PointDeleted(PointId),
     /// The Draw hotkey during the session.
     Finish,
@@ -108,6 +108,14 @@ pub struct Point {
     /// The implicit Next's Point with no Mark: dropped at the end if its
     /// words come back empty.
     pub unless_silent: bool,
+}
+
+/// One Shot in the thumbnail stack: its Point and its Shot marker's number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub point: PointId,
+    pub number: usize,
+    pub shot: PathBuf,
 }
 
 /// What the red Pill shows.
@@ -149,6 +157,9 @@ pub trait Ports {
     /// Transcribes one Point's clip with the dictation engine. The answer
     /// comes back as `PointTranscriptArrived` or `PointTranscriptFailed`.
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>);
+    /// Shows the thumbnail stack with these Shots, oldest first; an empty
+    /// list hides it. The stack also goes once the session stops recording.
+    fn thumbnails(&mut self, thumbnails: Vec<Thumbnail>);
     /// Writes the clipboard once; nothing is pasted or restored.
     fn copy_text(&mut self, text: &str) -> Result<(), String>;
     fn record(&mut self, record: DictationRecord);
@@ -252,11 +263,38 @@ impl<P: Ports> Controller<P> {
         }
         let clip = self.ports.cut_recording();
         self.add_point(clip, false);
-        self.ports.pill(Pill::Points(self.points.len()));
+        self.show_points();
     }
 
-    /// Not yet: the thumbnail stack's ✕ will drop the Point and its Shot.
-    fn on_point_deleted(&mut self, _point: PointId) {}
+    /// A thumbnail's ✕: the Point leaves with its Shot and words, and the
+    /// rest renumber. Its late transcript then finds nothing.
+    fn on_point_deleted(&mut self, id: PointId) {
+        if self.phase != Phase::Recording {
+            return;
+        }
+        let Some(index) = self.points.iter().position(|point| point.id == id) else {
+            return;
+        };
+        if let Ok(shot) = &self.points.remove(index).shot {
+            self.ports.discard_shot(shot);
+        }
+        self.show_points();
+    }
+
+    /// The Points so far: the Pill's count and the thumbnail stack.
+    fn show_points(&mut self) {
+        let thumbnails = numbered(&self.points)
+            .filter_map(|(point, shot)| {
+                shot.map(|(number, path)| Thumbnail {
+                    point: point.id,
+                    number,
+                    shot: path.into(),
+                })
+            })
+            .collect();
+        self.ports.thumbnails(thumbnails);
+        self.ports.pill(Pill::Points(self.points.len()));
+    }
 
     /// Closes the open Point, if anything is pending (a Mark or speech since
     /// the last Next), with the rest of the recording and a Shot: the

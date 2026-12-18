@@ -18,6 +18,8 @@ struct Fake {
     /// Shots deleted from disk again.
     discarded: Vec<PathBuf>,
     transcribing: Vec<PointId>,
+    /// The thumbnail stack as last shown.
+    thumbnails: Vec<Thumbnail>,
     clipboard: Vec<String>,
     rows: Vec<DictationRecord>,
     pill: Vec<Pill>,
@@ -67,6 +69,9 @@ impl Ports for Fake {
     }
     fn transcribe(&mut self, point: PointId, _clip: Arc<RecoveryAudio>) {
         self.transcribing.push(point);
+    }
+    fn thumbnails(&mut self, thumbnails: Vec<Thumbnail>) {
+        self.thumbnails = thumbnails;
     }
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
         self.clipboard.push(text.into());
@@ -284,6 +289,63 @@ fn a_failed_shot_keeps_the_words() {
         controller.ports.rows[0].error.as_deref(),
         Some("Point 1: no Shot (BitBlt failed); Point 1: xAI timed out")
     );
+}
+
+fn thumbnail(point: PointId, number: usize) -> Thumbnail {
+    Thumbnail {
+        point,
+        number,
+        shot: shot(point),
+    }
+}
+
+#[test]
+fn a_deleted_point_leaves_the_output_and_the_rest_renumber() {
+    let mut controller = session(1);
+    controller.on_event(DrawEvent::Next);
+    controller.ports.heard = speech(1);
+    controller.on_event(DrawEvent::Next);
+    controller.ports.heard = speech(1);
+    controller.on_event(DrawEvent::Next);
+    assert_eq!(
+        controller.ports.thumbnails,
+        [thumbnail(1, 1), thumbnail(2, 2), thumbnail(3, 3)]
+    );
+    controller.on_event(arrived(1, "keep this"));
+
+    // ✕ on Shot 2: its Shot leaves the disk, Shot 3 becomes Shot 2.
+    controller.on_event(DrawEvent::PointDeleted(2));
+    assert_eq!(controller.ports.discarded, [shot(2)]);
+    assert_eq!(
+        controller.ports.thumbnails,
+        [thumbnail(1, 1), thumbnail(3, 2)]
+    );
+    assert_eq!(controller.ports.pill.last(), Some(&Pill::Points(2)));
+    // Its late transcript finds nothing, a second ✕ does nothing, and the
+    // next Point takes a new id.
+    controller.on_event(arrived(2, "drop this"));
+    controller.on_event(DrawEvent::PointDeleted(2));
+    controller.ports.heard = speech(1);
+    controller.on_event(DrawEvent::Next);
+    assert_eq!(controller.ports.discarded, [shot(2)]);
+    assert_eq!(
+        controller.ports.thumbnails,
+        [thumbnail(1, 1), thumbnail(3, 2), thumbnail(4, 3)]
+    );
+
+    controller.on_event(DrawEvent::Finish);
+    controller.on_event(arrived(3, "and this"));
+    controller.on_event(arrived(4, "last one"));
+    assert_eq!(
+        controller.ports.clipboard,
+        [[
+            r"[Shot 1: C:\draw\session\1.png] keep this",
+            r"[Shot 2: C:\draw\session\3.png] and this",
+            r"[Shot 3: C:\draw\session\4.png] last one",
+        ]
+        .join("\r\n")]
+    );
+    assert_eq!(controller.ports.rows[0].shots, Some(3));
 }
 
 #[test]

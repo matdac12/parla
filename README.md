@@ -77,8 +77,8 @@ on Windows 11, and the installer fetches it on Windows 10 if it's missing.
   Shift + drag marks the screen, Shift + right click takes a Shot of it as a
   Point with the words you said, and the hotkey again copies every Point as
   `[Shot N: <path>] <words>` for you to paste into an agent chat. Shots are
-  kept 3 days. A thumbnail stack of the Shots is
-  [coming next](docs/guide.md#coming-next).
+  kept 3 days. Each Shot shows as a numbered thumbnail in the bottom left,
+  with an ✕ that deletes its Point (see [Draw mode](docs/guide.md#draw-mode)).
 
 API keys are stored in plain text in
 `%APPDATA%\com.matdac6.parla\settings.json`. Audio goes only to the provider
