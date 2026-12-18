@@ -160,6 +160,16 @@ function wireRetry(button: HTMLButtonElement): void {
 
 const isCommand = (record: DictationRecord): boolean => record.kind === "command";
 const isDictation = (record: DictationRecord): boolean => record.kind === "dictation";
+const isDraw = (record: DictationRecord): boolean => record.kind === "draw";
+/** The kinds this window lists (get_history's MAIN_WINDOW_KINDS). */
+const SHOWN_KINDS: ReadonlySet<string> = new Set(["dictation", "command", "draw"]);
+
+/** A row's text, meta line and Copy text. */
+interface RowParts {
+  text: string;
+  meta: HTMLDivElement;
+  copy: string | undefined;
+}
 
 /** What a command run did. A missing or unreadable `url` still reads well. */
 function commandOutcome(record: DictationRecord): string {
@@ -187,9 +197,10 @@ function commandOutcome(record: DictationRecord): string {
 /** The text, meta line and Copy text of a row. A command row shows its
  *  instruction under an orange tag; Copy copies the reply whenever there is
  *  one, even if pasting it failed. */
-function rowParts(record: DictationRecord): { text: string; meta: HTMLDivElement; copy: string | undefined } {
+function rowParts(record: DictationRecord): RowParts {
   const ok = record.error === null;
   const meta = el("div", "mt");
+  if (isDraw(record)) return drawParts(record, meta);
   if (!isCommand(record)) {
     const parts = [providerName(record.provider_id), seconds(record.audio_ms)];
     if (ok) parts.push(`${number.format(wordCount(record.text))} words`);
@@ -205,6 +216,19 @@ function rowParts(record: DictationRecord): { text: string; meta: HTMLDivElement
     ` · ${rest.join(" · ")}`,
   );
   return { text: record.text.trim() || "No instruction", meta, copy: record.reply };
+}
+
+/** A Draw session under a red tag: what finishing copied, its Shots, the
+ *  speech length and finish-to-clipboard time. A Point that failed still
+ *  leaves the copied text, so its error sits in the meta line. */
+function drawParts(record: DictationRecord, meta: HTMLDivElement): RowParts {
+  const copied = record.text.trim();
+  const parts = [providerName(record.provider_id), plural(record.shots ?? 0, "Shot"), seconds(record.audio_ms)];
+  if (record.pasted !== null) parts.push(`copied in ${seconds(record.pasted)}`);
+  meta.append(el("span", "tag draw", "Draw"), parts.join(" · "));
+  if (copied !== "" && record.error !== null) meta.append(" · ", el("span", "bad", record.error));
+  const text = copied || (record.error === null ? "Nothing copied" : `Failed: ${record.error}`);
+  return { text, meta, copy: copied || undefined };
 }
 
 /** `today` is set on Home, where rows are not grouped by day: older rows
@@ -317,10 +341,18 @@ function renderHistory(retryable: DictationRecord | undefined): void {
   reconcile(days, groups.flatMap((group) => [group.head, group.list]));
 
   const count = records.length;
-  const commands = records.filter(isCommand).length;
-  const kept = [plural(count - commands, "dictation")];
+  let dictated = 0;
+  let commands = 0;
+  let draws = 0;
+  for (const record of records) {
+    if (isDictation(record)) dictated += 1;
+    else if (isCommand(record)) commands += 1;
+    else if (isDraw(record)) draws += 1;
+  }
+  const kept = [plural(dictated, "dictation")];
   if (commands > 0) kept.push(plural(commands, "command run"));
-  const what = kept.join(" and ");
+  if (draws > 0) kept.push(plural(draws, "Draw session"));
+  const what = kept.length > 1 ? `${kept.slice(0, -1).join(", ")} and ${kept[kept.length - 1]}` : kept[0];
   lede.textContent = count >= limit ? `The newest ${what} kept on this PC.` : `${what} kept on this PC.`;
   empty.hidden = shown.length > 0;
   empty.textContent = count === 0
@@ -458,7 +490,7 @@ void getVersion().then((version) => {
 
 const listeners = [listen<string>("navigate", (event) => show(toPage(event.payload))),
 listen<DictationRecord>("dictation://recorded", (event) => {
-  if (!isDictation(event.payload) && !isCommand(event.payload)) return;
+  if (!SHOWN_KINDS.has(event.payload.kind)) return;
   records = [event.payload, ...records.filter((record) => record.id !== event.payload.id)].slice(0, limit);
   render();
 }),

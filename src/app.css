@@ -210,6 +210,8 @@ button.copied { color: var(--success); border-color: var(--success); background:
   background: color-mix(in srgb, var(--command) 14%, transparent);
   font-weight: 600;
 }
+/* Draw sessions: red, like the Draw pill. */
+.tag.draw { --command: var(--danger); }
 .mt .bad { color: var(--danger); }
 
 /* History */
