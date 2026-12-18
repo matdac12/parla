@@ -11,32 +11,31 @@ pub fn copy_again(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         use tauri::Manager;
-        let newest = app
+        // A few rows: a session that failed to start left one with no text.
+        let rows = app
             .try_state::<crate::history::History>()
-            .and_then(|history| {
-                history
-                    .load_recent_kinds(1, &[crate::timing::DRAW_KIND])
-                    .pop()
-            });
-        let result = to_copy(newest.as_ref()).and_then(|text| {
+            .map(|history| history.load_recent_kinds(5, &[crate::timing::DRAW_KIND]))
+            .unwrap_or_default();
+        let result = to_copy(&rows).and_then(|text| {
             crate::inserter::copy_text(text).map_err(|e| format!("Copy failed: {e}"))
         });
         if let Err(reason) = result {
-            log_error!("copy last draw: {reason}");
+            log_error!("copy last Draw session: {reason}");
             crate::failure::show_toast(&app, "Parla", &reason);
         }
     });
 }
 
-/// The newest Draw session's copied text, if it copied something and every
-/// Shot it names is still on disk.
-fn to_copy(newest: Option<&DictationRecord>) -> Result<&str, String> {
-    let text = newest
+/// The text of the newest Draw session in `rows` (newest first) that copied
+/// something, if every Shot it names is still on disk.
+fn to_copy(rows: &[DictationRecord]) -> Result<&str, String> {
+    let text = rows
+        .iter()
         .map(|row| row.text.as_str())
-        .filter(|text| !text.trim().is_empty())
+        .find(|text| !text.trim().is_empty())
         .ok_or("No Draw session to copy")?;
     if super::shot_paths(text).any(|shot| !shot.is_file()) {
-        return Err("The last draw's Shots are gone: Parla keeps them 3 days".into());
+        return Err("The last Draw session's Shots are gone: Parla keeps them 3 days".into());
     }
     Ok(text)
 }

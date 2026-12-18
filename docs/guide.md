@@ -601,8 +601,9 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
   mouse works as usual. Marks stay until the next Next, then fade.
 - **Next**: Shift + right click (or the pill's Next button) closes a **Point**:
   a **Shot** of the monitor with its Marks drawn in, plus the words said since
-  the previous Next. Next with no Mark takes a plain Shot. Parla's own windows
-  never appear in a Shot. Each Point is transcribed as soon as it closes.
+  the previous Next. Next with no Mark takes a plain Shot. The pill and the
+  layer the Marks are drawn on never appear in a Shot. Each Point is
+  transcribed as soon as it closes.
 - Finishing does an implicit Next when something is open (a Mark, or speech
   since the last Next), then puts the Points on the **clipboard**, one line
   each, in order: `[Shot N: <path>] <words>`, with the Shot's absolute path,

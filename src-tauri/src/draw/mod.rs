@@ -3,7 +3,8 @@
 //! (ADR 0001). The Draw session controller here is driven by `DrawEvent`s
 //! only, through `Ports`, so it runs in tests without real input, capture or
 //! engines; `session` wires it to the hotkey, recorder, provider and pill,
-//! and `shot` takes the Shots.
+//! `shot` takes the Shots, and `last` copies the last session again from
+//! the tray.
 //!
 //! Each event has its own handler, so the next pieces plug in apart: Next
 //! cuts the recording and makes a Point with its Shot (`on_next`), the
