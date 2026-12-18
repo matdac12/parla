@@ -49,7 +49,8 @@ pub struct MonitorId {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mark {
     pub monitor: MonitorId,
-    pub points: Vec<Pixel>,
+    /// The pixels the pointer went through, in order.
+    pub path: Vec<Pixel>,
 }
 
 /// Everything that moves a Draw session along.

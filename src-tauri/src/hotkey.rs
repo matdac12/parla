@@ -170,7 +170,7 @@ impl Registration {
             && key == draw.key
             && !self.keys.contains(&key)
             && exactly_held(draw.mods, |code| self.keys.contains(&code)))
-        .then_some(HotkeyEvent::Draw)
+        .then_some(HotkeyEvent::DrawHotkey)
     }
 
     /// Everything one physical key event emits, in order: the dictation
@@ -698,10 +698,12 @@ pub fn parse_command_hotkey(command: &str, dictation: &str) -> Result<CommandCho
 pub fn parse_draw_hotkey(draw: &str, dictation: &str) -> Result<Shortcut, String> {
     let shortcut = parse_shortcut(draw).map_err(|error| format!("Draw hotkey: {error}"))?;
     if parse_shortcut(dictation).is_ok_and(|dictation| dictation == shortcut) {
-        return Err("The Draw hotkey is the dictation hotkey".into());
+        return Err(DRAW_IS_DICTATION.into());
     }
     Ok(shortcut)
 }
+
+pub const DRAW_IS_DICTATION: &str = "The Draw hotkey is the dictation hotkey";
 
 // Virtual-key table adapted from rdev 0.5.3's Windows keycodes.rs (MIT).
 // Copyright (c) 2020 Nicolas Patry. See THIRD_PARTY_NOTICES.md.
@@ -771,7 +773,7 @@ pub enum HotkeyEvent {
     ChordCancelled(Chord),
     /// The Draw hotkey was pressed: it starts a Draw session, or finishes
     /// the one running.
-    Draw,
+    DrawHotkey,
 }
 
 #[derive(Default)]
@@ -1162,13 +1164,13 @@ mod tests {
             hook(&mut state, Code::KeyD, true),
             [
                 HotkeyEvent::ChordCancelled(Chord::Dictation),
-                HotkeyEvent::Draw
+                HotkeyEvent::DrawHotkey
             ]
         );
         // OS key repeat neither finishes the session nor starts another.
-        assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+        assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::DrawHotkey));
         hook(&mut state, Code::KeyD, false);
-        assert!(hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+        assert!(hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::DrawHotkey));
         // AltGr (right Alt), an extra modifier, or D alone are not the hotkey.
         for held in [
             &[Code::ControlLeft, Code::AltRight][..],
@@ -1179,7 +1181,7 @@ mod tests {
             for key in held {
                 hook(&mut state, *key, true);
             }
-            assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::Draw));
+            assert!(!hook(&mut state, Code::KeyD, true).contains(&HotkeyEvent::DrawHotkey));
         }
     }
 
@@ -1203,7 +1205,10 @@ mod tests {
         }
         assert!(state.quiet());
         hook(&mut state, Code::AltLeft, true);
-        assert_eq!(hook(&mut state, Code::KeyD, true), [HotkeyEvent::Draw]);
+        assert_eq!(
+            hook(&mut state, Code::KeyD, true),
+            [HotkeyEvent::DrawHotkey]
+        );
     }
 
     #[test]

@@ -6,14 +6,17 @@
 use super::{Controller, DrawEvent, Pill, PointId, Ports};
 use crate::{
     log::log_error,
-    overlay::{Ending, Overlay},
+    overlay::{Ending, Overlay, PillMode},
     provider::Availability,
     recorder::{Recorder, RecoveryAudio},
     settings::{Settings, SharedSettings},
     timing::DictationRecord,
 };
 use std::{
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant, SystemTime},
 };
 use tauri::{AppHandle, Manager};
@@ -26,20 +29,20 @@ const ADMIT_WAIT: Duration = Duration::from_secs(2);
 /// clears its own.
 static CURRENT: Mutex<Option<(u64, mpsc::Sender<DrawEvent>)>> = Mutex::new(None);
 
-fn current() -> std::sync::MutexGuard<'static, Option<(u64, mpsc::Sender<DrawEvent>)>> {
+fn current() -> MutexGuard<'static, Option<(u64, mpsc::Sender<DrawEvent>)>> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The Draw hotkey: finishes the running session, or starts one.
 pub fn on_hotkey(app: &AppHandle) {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut current = current();
     if let Some((_, events)) = current.as_ref() {
         if events.send(DrawEvent::Finish).is_ok() {
             return;
         }
     }
-    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let (events, receiver) = mpsc::channel();
     let _ = events.send(DrawEvent::Start);
     *current = Some((number, events.clone()));
@@ -82,6 +85,8 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         }
         if Instant::now() >= deadline {
             log_error!("Draw session not started: a dictation is still running");
+            crate::overlay::begin_processing(app, PillMode::Draw)
+                .finish(Ending::Failed { retry: false });
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -224,9 +229,10 @@ impl AppPorts {
     /// The session's last Pill; a session that never showed one (the mic
     /// failed) shows it now.
     fn settle(&mut self, finish: impl FnOnce(Overlay)) {
-        let overlay = self.overlay.take().unwrap_or_else(|| {
-            crate::overlay::begin_processing(&self.app, crate::overlay::PillMode::Draw)
-        });
+        let overlay = self
+            .overlay
+            .take()
+            .unwrap_or_else(|| crate::overlay::begin_processing(&self.app, PillMode::Draw));
         finish(overlay);
     }
 }

@@ -189,6 +189,16 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     result
 }
 
+/// Refuses a dictation hotkey equal to the Draw hotkey: the Draw hotkey would
+/// keep the key and the dictation one could not bind. A Draw hotkey that does
+/// not parse is left to `apply`, so it never blocks a save.
+pub fn check_draw_hotkey(settings: &Settings) -> Result<(), String> {
+    match crate::hotkey::parse_draw_hotkey(&settings.draw_hotkey, &settings.hotkey) {
+        Err(error) if error == crate::hotkey::DRAW_IS_DICTATION => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// The chord to arm: `None` while command mode is off, so a command hotkey
 /// that is off can never block saving the rest of the settings.
 pub fn command_chord(settings: &Settings) -> Result<Option<CommandChord>, String> {

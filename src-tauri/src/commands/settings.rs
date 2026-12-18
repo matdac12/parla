@@ -278,6 +278,7 @@ fn save_with(
     settings::validate_vocabulary(&requested.vocabulary)?;
     settings::validate_replacements(&requested.replacements)?;
     settings::command_chord(&requested)?;
+    settings::check_draw_hotkey(&requested)?;
     let previous = shared.read().map_err(|_| "Settings lock poisoned")?.clone();
     persist(&requested)?;
     // Model and effort are read per command run; only the chord needs applying.

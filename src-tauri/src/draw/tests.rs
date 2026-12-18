@@ -76,7 +76,7 @@ fn session(seconds: usize) -> Controller<Fake> {
 fn mark() -> Mark {
     Mark {
         monitor: MonitorId { x: -1920, y: 0 },
-        points: vec![Pixel { x: 10, y: 20 }, Pixel { x: 40, y: 22 }],
+        path: vec![Pixel { x: 10, y: 20 }, Pixel { x: 40, y: 22 }],
     }
 }
 

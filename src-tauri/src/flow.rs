@@ -173,7 +173,7 @@ pub fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let mut session: Option<(mpsc::Sender<Instant>, Arc<AtomicBool>)> = None;
             for event in receiver {
                 // Draw mode has its own session, beside dictation.
-                if event == HotkeyEvent::Draw {
+                if event == HotkeyEvent::DrawHotkey {
                     crate::draw::on_hotkey(&app);
                     continue;
                 }
