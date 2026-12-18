@@ -124,10 +124,10 @@ mod native {
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT},
             WindowsAndMessaging::{
                 CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                GetMessageW, KillTimer, PostThreadMessageW, RegisterClassW,
+                GetMessageW, KillTimer, PostQuitMessage, PostThreadMessageW, RegisterClassW,
                 SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW,
                 ShowWindow, UnhookWindowsHookEx, HC_ACTION, LLMHF_INJECTED,
-                LLMHF_LOWER_IL_INJECTED, LWA_ALPHA, LWA_COLORKEY, MSG, MSLLHOOKSTRUCT,
+                LLMHF_LOWER_IL_INJECTED, LWA_ALPHA, LWA_COLORKEY, MSG, MSLLHOOKSTRUCT, SW_HIDE,
                 SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WH_MOUSE_LL, WM_APP, WM_ERASEBKGND,
                 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
                 WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -147,6 +147,8 @@ mod native {
     const FADE_STEP: u8 = 10;
     /// Posted to the overlay thread by a Next that did not come from its hook.
     const FADE_MESSAGE: u32 = WM_APP;
+    /// How long a session that ended mid-press waits for the release.
+    const RELEASE_WAIT_MS: u32 = 5000;
 
     /// The overlay thread while one is shown, 0 otherwise.
     static SHOWN: AtomicU32 = AtomicU32::new(0);
@@ -156,7 +158,8 @@ mod native {
     }
 
     /// The overlay on screen; dropping it removes the windows and the mouse
-    /// hook before it returns.
+    /// hook before it returns (after the release, up to `RELEASE_WAIT_MS`,
+    /// when it ends while a button Draw took is held).
     pub struct DrawingOverlay {
         thread_id: u32,
         thread: Option<JoinHandle<()>>,
@@ -230,6 +233,9 @@ mod native {
         /// A swallowed press swallows its release too, Shift or not.
         left_down: bool,
         right_down: bool,
+        /// The session has ended: only the releases of held buttons are
+        /// still taken.
+        closing: bool,
     }
 
     impl Drop for State {
@@ -297,6 +303,20 @@ mod native {
                     DispatchMessageW(&message);
                 }
             }
+            // Ended with a button Draw took still held: keep the hook, windows
+            // hidden, until its release, or an app would get a lone release
+            // (a right one opens a context menu). The hook quits once both
+            // are up.
+            if with_state(State::close) == Some(true) {
+                let timer = SetTimer(null_mut(), 0, RELEASE_WAIT_MS, None);
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    if message.hwnd.is_null() && message.message == WM_TIMER {
+                        break;
+                    }
+                    DispatchMessageW(&message);
+                }
+                KillTimer(null_mut(), timer);
+            }
             UnhookWindowsHookEx(hook);
             let state = STATE.with(|cell| cell.borrow_mut().take());
             drop(state);
@@ -334,6 +354,7 @@ mod native {
                 pending: None,
                 left_down: false,
                 right_down: false,
+                closing: false,
             };
             for screen in monitors() {
                 let hwnd = CreateWindowExW(
@@ -440,8 +461,17 @@ mod native {
 
     impl State {
         fn on_mouse(&mut self, message: u32, at: POINT, events: &mut Vec<DrawEvent>) -> bool {
+            let swallow = self.on_button(message, at, events);
+            if self.closing && !self.left_down && !self.right_down {
+                // SAFETY: ends this thread's message loop.
+                unsafe { PostQuitMessage(0) };
+            }
+            swallow
+        }
+
+        fn on_button(&mut self, message: u32, at: POINT, events: &mut Vec<DrawEvent>) -> bool {
             match message {
-                WM_LBUTTONDOWN if shift_held() => {
+                WM_LBUTTONDOWN if !self.closing && shift_held() => {
                     self.left_down = true;
                     self.clear_fading();
                     self.pending = self
@@ -475,7 +505,7 @@ mod native {
                     self.finish_mark(events);
                     true
                 }
-                WM_RBUTTONDOWN if shift_held() => {
+                WM_RBUTTONDOWN if !self.closing && shift_held() => {
                     self.right_down = true;
                     self.finish_mark(events);
                     events.push(DrawEvent::Next);
@@ -498,6 +528,18 @@ mod native {
                 self.windows[index].marks.push(mark.path.clone());
                 events.push(DrawEvent::MarkAdded(mark));
             }
+        }
+
+        /// The session ended: hides the windows and drops the Mark in
+        /// progress. True while a button Draw took is still held.
+        fn close(&mut self) -> bool {
+            self.closing = true;
+            self.pending = None;
+            for window in &self.windows {
+                // SAFETY: this thread's own window.
+                unsafe { ShowWindow(window.hwnd, SW_HIDE) };
+            }
+            self.left_down || self.right_down
         }
 
         /// Next: the Marks on screen fade out.
