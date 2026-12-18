@@ -447,6 +447,16 @@ fn clipboard_text(points: &[Point]) -> String {
         .join("\r\n")
 }
 
+/// The Shot paths in a `clipboard_text`, read back from its markers; a Shot
+/// is always `N.png` (`shot::take`).
+fn shot_paths(text: &str) -> impl Iterator<Item = &Path> {
+    text.lines().filter_map(|line| {
+        let path = line.strip_prefix("[Shot ")?.split_once(": ")?.1;
+        let end = path.find(".png]")? + ".png".len();
+        Some(Path::new(&path[..end]))
+    })
+}
+
 /// Each Point with its Shot's marker number and path: 1, 2, ... over the
 /// Points whose Shot was taken, in order.
 fn numbered(points: &[Point]) -> impl Iterator<Item = (&Point, Option<(usize, &Path)>)> {
