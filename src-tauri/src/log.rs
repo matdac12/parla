@@ -100,8 +100,9 @@ fn line(stamp: &str, message: &str) -> String {
     format!("{stamp} {}\n", flat.trim_end())
 }
 
+/// The local time, `YYYY-MM-DD HH:MM:SS`.
 #[cfg(windows)]
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let mut now = SYSTEMTIME {
@@ -123,7 +124,7 @@ fn stamp() -> String {
 }
 
 #[cfg(not(windows))]
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

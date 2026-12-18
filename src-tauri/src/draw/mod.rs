@@ -2,17 +2,21 @@
 //! hotkey again puts the session's Points on the clipboard, raw, with no LLM
 //! (ADR 0001). The Draw session controller here is driven by `DrawEvent`s
 //! only, through `Ports`, so it runs in tests without real input, capture or
-//! engines; `session` wires it to the hotkey, recorder, provider and pill.
+//! engines; `session` wires it to the hotkey, recorder, provider and pill,
+//! and `shot` takes the Shots.
 //!
 //! Each event has its own handler, so the next pieces plug in apart: Next
-//! makes a Point with its Shot (`on_next`, `add_point`), the drawing overlay
-//! sends `MarkAdded` and `Next`, the thumbnail stack sends `PointDeleted`.
+//! cuts the recording and makes a Point with its Shot (`on_next`), the
+//! drawing overlay sends `MarkAdded` and `Next`, the thumbnail stack sends
+//! `PointDeleted`.
 
 mod session;
+mod shot;
 #[cfg(test)]
 mod tests;
 
 pub use session::{on_hotkey, send};
+pub use shot::clean_old_sessions;
 
 use crate::{
     recorder::RecoveryAudio,
@@ -93,7 +97,7 @@ pub enum Transcript {
 /// One piece of feedback: a Shot plus the words said since the previous Next.
 pub struct Point {
     pub id: PointId,
-    /// The Shot's PNG in the draw folder. None until Next takes Shots.
+    /// The Shot's PNG in the draw folder; None if taking it failed.
     pub shot: Option<PathBuf>,
     /// The audio since the previous Next, kept while its transcript is out.
     pub clip: Arc<RecoveryAudio>,
@@ -101,14 +105,17 @@ pub struct Point {
 }
 
 /// What the red Pill shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pill {
     /// Elapsed time, Next and ✕.
     Recording,
+    /// The Point count, after each Next.
+    Points(usize),
     Transcribing,
-    /// "Copied" for about 2 s.
+    /// "Copied" for about 2 s, or with what failed in the Card.
     Copied {
         shots: usize,
+        failed: Option<String>,
     },
     NothingToCopy,
     /// The cross; the history row says what failed.
@@ -123,9 +130,14 @@ pub trait Ports {
     fn wall_clock(&self) -> SystemTime;
     /// Starts the session's one recorder run.
     fn start_recording(&mut self) -> Result<(), String>;
+    /// The audio since the last cut (or the start); the run goes on.
+    fn cut_recording(&mut self) -> RecoveryAudio;
     /// Ends the recorder run: the audio since the last cut.
     fn stop_recording(&mut self) -> RecoveryAudio;
     fn discard_recording(&mut self);
+    /// Takes `point`'s Shot of the monitor under the cursor, with the
+    /// `marks` on that monitor drawn in, and saves it: its PNG's path.
+    fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String>;
     /// Transcribes one Point's clip with the dictation engine. The answer
     /// comes back as `PointTranscriptArrived` or `PointTranscriptFailed`.
     fn transcribe(&mut self, point: PointId, clip: Arc<RecoveryAudio>);
@@ -157,6 +169,8 @@ pub struct Controller<P> {
     /// Marks since the last Next, for its Shot.
     marks: Vec<Mark>,
     points: Vec<Point>,
+    /// Shots that could not be taken; their Points keep the words.
+    shot_errors: Vec<String>,
     last_id: PointId,
 }
 
@@ -174,6 +188,7 @@ impl<P: Ports> Controller<P> {
             audio_ready: None,
             marks: Vec::new(),
             points: Vec::new(),
+            shot_errors: Vec::new(),
             last_id: 0,
         }
     }
@@ -225,15 +240,22 @@ impl<P: Ports> Controller<P> {
         }
     }
 
-    /// Not yet: Next will take the Shot (with `marks`), cut the recording
-    /// there and `add_point`.
-    fn on_next(&mut self) {}
+    /// Cuts the recording here and closes the Point with its Shot.
+    fn on_next(&mut self) {
+        if self.phase != Phase::Recording {
+            return;
+        }
+        let clip = self.ports.cut_recording();
+        self.add_point(clip);
+        self.ports.pill(Pill::Points(self.points.len()));
+    }
 
     /// Not yet: the thumbnail stack's ✕ will drop the Point and its Shot.
     fn on_point_deleted(&mut self, _point: PointId) {}
 
-    /// Closes the open Point with the rest of the recording (the implicit
-    /// Next), then waits for the transcripts.
+    /// Closes the open Point, if anything is pending (a Mark or speech since
+    /// the last Next), with the rest of the recording and a Shot: the
+    /// implicit Next. Then waits for the transcripts.
     fn on_finish(&mut self) {
         if self.phase != Phase::Recording {
             return;
@@ -242,7 +264,9 @@ impl<P: Ports> Controller<P> {
         let clip = self.ports.stop_recording();
         self.finished = Some(finished);
         self.audio_ready = Some(timing::offset_ms(finished, self.ports.now()));
-        self.add_point(clip, None);
+        if !self.marks.is_empty() || clip.has_speech() {
+            self.add_point(clip);
+        }
         self.phase = Phase::Finishing;
         self.ports.pill(Pill::Transcribing);
         self.complete_when_transcribed();
@@ -269,10 +293,19 @@ impl<P: Ports> Controller<P> {
         self.complete_when_transcribed();
     }
 
-    /// A new Point at the end, sent for transcription unless it has no audio.
-    fn add_point(&mut self, clip: RecoveryAudio, shot: Option<PathBuf>) {
+    /// A new Point at the end: its Shot with the open Marks, then its clip
+    /// goes out for transcription unless it has no audio.
+    fn add_point(&mut self, clip: RecoveryAudio) {
         self.last_id += 1;
         let id = self.last_id;
+        let marks = std::mem::take(&mut self.marks);
+        let shot = match self.ports.take_shot(id, &marks) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                self.shot_errors.push(format!("Shot failed: {error}"));
+                None
+            }
+        };
         let clip = Arc::new(clip);
         let transcript = if clip.is_empty() {
             Transcript::Text(String::new())
@@ -303,13 +336,15 @@ impl<P: Ports> Controller<P> {
         let mut record = self.record();
         record.provider_returned = self.offset_now();
         record.text = text.clone();
-        let mut errors: Vec<String> = self
-            .points
-            .iter()
-            .filter_map(|point| match &point.transcript {
-                Transcript::Failed(error) => Some(error.clone()),
+        let mut errors: Vec<String> = numbered(&self.points)
+            .filter_map(|(number, point)| match (&point.transcript, number) {
+                (Transcript::Failed(error), Some(number)) => {
+                    Some(format!("Shot {number}: {error}"))
+                }
+                (Transcript::Failed(error), None) => Some(error.clone()),
                 _ => None,
             })
+            .chain(self.shot_errors.iter().cloned())
             .collect();
         let pill = if text.is_empty() {
             // An empty session leaves no row, like a silent dictation.
@@ -324,6 +359,7 @@ impl<P: Ports> Controller<P> {
                     record.pasted = self.offset_now();
                     Pill::Copied {
                         shots: record.shots.unwrap_or(0) as usize,
+                        failed: (!errors.is_empty()).then(|| errors.join("; ")),
                     }
                 }
                 Err(error) => {
@@ -359,14 +395,41 @@ impl<P: Ports> Controller<P> {
     }
 }
 
-/// What finishing copies: each Point's words, in order, one per line.
+/// What finishing copies: one line per Point, in order, CRLF between them:
+/// its Shot marker with the Shot's absolute path, then its words. A Point
+/// whose Shot failed keeps only its words; one whose words failed keeps its
+/// Shot.
 fn clipboard_text(points: &[Point]) -> String {
-    points
-        .iter()
-        .filter_map(|point| match &point.transcript {
-            Transcript::Text(text) if !text.trim().is_empty() => Some(text.trim()),
-            _ => None,
+    numbered(points)
+        .filter_map(|(number, point)| {
+            let words = match &point.transcript {
+                Transcript::Text(text) => text.trim(),
+                Transcript::Failed(_) => "(transcription failed)",
+                Transcript::Pending => "",
+            };
+            let line = match (&point.shot, number) {
+                (Some(shot), Some(number)) => {
+                    format!("[Shot {number}: {}] {words}", shot.display())
+                }
+                _ if matches!(point.transcript, Transcript::Text(_)) => words.to_owned(),
+                _ => String::new(),
+            };
+            let line = line.trim_end();
+            (!line.is_empty()).then(|| line.to_owned())
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\r\n")
+}
+
+/// Each Point with its Shot marker's number: 1, 2, ... over the Points that
+/// have a Shot, in order.
+fn numbered(points: &[Point]) -> impl Iterator<Item = (Option<usize>, &Point)> {
+    let mut shots = 0;
+    points.iter().map(move |point| {
+        let number = point.shot.as_ref().map(|_| {
+            shots += 1;
+            shots
+        });
+        (number, point)
+    })
 }

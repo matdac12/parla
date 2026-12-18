@@ -249,6 +249,11 @@ enum Command {
         generation: u64,
         reply: Sender<(u64, Vec<f32>)>,
     },
+    /// The audio so far, with the recording going on (a Draw session's Next).
+    Cut {
+        generation: u64,
+        reply: Sender<(u64, Vec<f32>)>,
+    },
     Subscribe {
         generation: u64,
         feed: crate::streaming::audio::AudioFeed,
@@ -349,21 +354,30 @@ impl Recorder {
     }
 
     pub fn stop_raw(&self) -> RecoveryAudio {
+        self.take(true)
+    }
+
+    /// The audio since the start or the last cut, while the recording goes
+    /// on: a Draw session's Next. Empty when nothing is being recorded.
+    pub fn cut_raw(&self) -> RecoveryAudio {
+        self.take(false)
+    }
+
+    /// Hands back this recording's audio so far, ending it if `stop`.
+    fn take(&self, stop: bool) -> RecoveryAudio {
         let mut control = self.lock_control();
         if !control.active {
             return Clip::new(Vec::new()).into();
         }
         let generation = control.generation;
 
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let raw = if self
-            .commands
-            .send(Command::Stop {
-                generation,
-                reply: reply_tx,
-            })
-            .is_ok()
-        {
+        let (reply, reply_rx) = mpsc::channel();
+        let command = if stop {
+            Command::Stop { generation, reply }
+        } else {
+            Command::Cut { generation, reply }
+        };
+        let raw = if self.commands.send(command).is_ok() {
             match reply_rx.recv_timeout(WORKER_TIMEOUT) {
                 Ok((replied, samples)) if replied == generation => samples,
                 _ => Vec::new(),
@@ -371,11 +385,12 @@ impl Recorder {
         } else {
             Vec::new()
         };
-        control.active = false;
-
-        let dropped = self.shared.dropped.swap(0, Ordering::AcqRel);
-        if dropped > 0 {
-            eprintln!("recorder: dropped {dropped} samples (ring overflow)");
+        if stop {
+            control.active = false;
+            let dropped = self.shared.dropped.swap(0, Ordering::AcqRel);
+            if dropped > 0 {
+                eprintln!("recorder: dropped {dropped} samples (ring overflow)");
+            }
         }
 
         let rate = self.shared.rate.load(Ordering::Acquire);
@@ -573,6 +588,12 @@ fn audio_thread(
                 let samples = capture.finish(generation);
                 let _ = reply.send((generation, samples));
                 idle.active(Instant::now());
+            }
+            Ok(Command::Cut { generation, reply }) => {
+                if let Some(session) = session.as_mut() {
+                    drain(&mut session.consumer, &mut scratch, &mut capture);
+                }
+                let _ = reply.send((generation, capture.cut(generation)));
             }
             Ok(Command::Subscribe { generation, feed }) => {
                 capture.subscribe(generation, feed, shared.rate.load(Ordering::Acquire));
@@ -1065,6 +1086,16 @@ impl Capture {
         }
     }
 
+    /// The samples of session `generation` since its start or last cut; the
+    /// session goes on. A mismatched generation takes nothing.
+    fn cut(&mut self, generation: u64) -> Vec<f32> {
+        if self.active == Some(generation) {
+            std::mem::take(&mut self.buffer)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Ends session `generation`, returning its samples. A mismatched
     /// generation is ignored (nothing is taken).
     fn finish(&mut self, generation: u64) -> Vec<f32> {
@@ -1310,6 +1341,25 @@ mod tests {
         let error = recorder.start().unwrap_err();
         assert!(error.to_string().contains("device disconnected"), "{error}");
         assert!(!recorder.is_recording());
+    }
+
+    #[test]
+    fn a_cut_hands_back_each_stretch_of_audio_once_and_keeps_recording() {
+        let mut capture = Capture::new();
+        capture.set_preroll_cap(10);
+        capture.feed(&[0.1; 10]);
+        capture.begin(4);
+        capture.feed(&[0.2; 30]);
+        let first = capture.cut(4);
+        capture.feed(&[0.3; 20]);
+        // A stale generation takes nothing.
+        assert!(capture.cut(3).is_empty());
+        let second = capture.cut(4);
+        capture.feed(&[0.4; 5]);
+        let rest = capture.finish(4);
+        assert_eq!(first, [vec![0.1; 10], vec![0.2; 30]].concat());
+        assert_eq!(second, vec![0.3; 20]);
+        assert_eq!(rest, vec![0.4; 5]);
     }
 
     #[test]

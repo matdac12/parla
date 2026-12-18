@@ -118,6 +118,7 @@ pub fn run() {
             overlay::setup(app)?;
             flow::setup(app)?;
             updater::setup(app);
+            draw::clean_old_sessions(app.handle());
             // A second launch asks this copy to show its window.
             let handle = app.handle().clone();
             single_instance::watch(move || tray::open_app(&handle, "home"));

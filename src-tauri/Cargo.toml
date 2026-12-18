@@ -35,6 +35,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls"] }
 cpal = "0.18"
 hound = "3.5"
+# Draw mode's Shots; already in the tree via tauri's icon code.
+png = "0.18"
 ringbuf = "0.5"
 rubato = "5.0"
 # Tauri defaults minus "compression": the ~90 KB frontend does not need brotli.
@@ -46,7 +48,7 @@ tauri-plugin-notification = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_System_Registry", "Win32_Security"] }
+windows-sys = { version = "0.60.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_System_Registry", "Win32_Security", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
 enigo = "0.6.1"
 arboard = { version = "3", default-features = false }
 # Already in the tree via wry; used to lower the hidden overlay's memory target.

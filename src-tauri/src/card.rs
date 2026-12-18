@@ -37,6 +37,8 @@ pub enum Tag {
     Command,
     /// An orange dot and "Reminder", with the countdown ring.
     Reminder,
+    /// A red dot and "Draw": a Draw session copied with something failed.
+    Draw,
 }
 
 /// The To-do Traccia created, as it answered.
@@ -111,6 +113,21 @@ impl Card {
             todo: Some(Todo { id, url }),
             actions: vec![Action::Open, Action::Undo],
             primary: Action::Open,
+        }
+    }
+
+    /// A Draw session that copied its Points but lost some words or a Shot:
+    /// what was copied, then what failed. Only the ✕: the Points are on the
+    /// clipboard already.
+    pub fn draw_failed(copied: String, failed: String) -> Self {
+        Self {
+            tag: Tag::Draw,
+            header: None,
+            text: format!("{copied}. {failed}"),
+            detail: None,
+            todo: None,
+            actions: Vec::new(),
+            primary: Action::Dismiss,
         }
     }
 

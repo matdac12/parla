@@ -115,6 +115,14 @@ draw.className = "draw-controls";
 const drawTime = document.createElement("span");
 drawTime.className = "draw-time";
 let drawStarted = 0;
+// The Point count, once Next has made one.
+const drawCount = document.createElement("span");
+drawCount.className = "draw-count";
+drawCount.title = "Points so far";
+function renderDrawCount(count: number): void {
+  drawCount.textContent = String(count);
+  drawCount.hidden = count === 0;
+}
 function drawButton(text: string, title: string, command: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -127,6 +135,7 @@ function drawButton(text: string, title: string, command: string): HTMLButtonEle
 }
 draw.append(
   drawTime,
+  drawCount,
   drawButton("Next", "Next: close this Point", "draw_next"),
   drawButton(CROSS, "Cancel: copy nothing", "draw_cancel"),
 );
@@ -167,6 +176,7 @@ function setPhase(nextPhase: string): void {
     render();
     drawStarted = Date.now();
     renderDrawTime();
+    renderDrawCount(0);
     result.innerHTML = "";
   } else if (phase === "done") {
     result.innerHTML = CHECK;
@@ -196,6 +206,7 @@ void listen<number>("level", (event) => {
   if (pill.dataset.mode === "draw") renderDrawTime();
 });
 void listen<Mode>("mode", (event) => setMode(event.payload));
+void listen<number>("draw-points", (event) => renderDrawCount(event.payload));
 void listen<string>("label", (event) => {
   label.textContent = event.payload;
   pill.dataset.labelled = "";
@@ -219,7 +230,7 @@ void listen<CaptionUpdate>("caption", (event) => queueCaption(event.payload));
 /** The footer's buttons; Dismiss is always the ✕. */
 type CardAction = "copy" | "paste" | "replace" | "open" | "undo";
 interface CardView {
-  tag: "not_pasted" | "command" | "reminder";
+  tag: "not_pasted" | "command" | "reminder" | "draw";
   header: string | null;
   text: string;
   /** A muted second line: a reminder's day and time. */
@@ -231,6 +242,7 @@ const TAGS: Record<CardView["tag"], string> = {
   not_pasted: "Not pasted · no text field",
   command: "Command",
   reminder: "Reminder",
+  draw: "Draw · something failed",
 };
 const ACTIONS: Record<CardAction, string> = { copy: "Copy", paste: "Paste", replace: "Replace", open: "Open", undo: "Undo" };
 const card = document.getElementById("card") as HTMLElement;
