@@ -11,11 +11,13 @@
 //! `PointDeleted`.
 
 pub(crate) mod drawing_overlay;
+mod last;
 mod session;
 mod shot;
 #[cfg(test)]
 mod tests;
 
+pub use last::copy_again;
 pub use session::{on_hotkey, send};
 pub use shot::clean_old_sessions;
 
