@@ -7,7 +7,7 @@ use tauri::Manager;
 /// main window's list; the tray flyout shows dictations only). Benchmark rows
 /// written before the benchmark window was removed (PARLA-109) stay hidden.
 const DICTATIONS: &[&str] = &["dictation"];
-const ALL_MODES: &[&str] = &[
+const MAIN_WINDOW_KINDS: &[&str] = &[
     "dictation",
     crate::timing::COMMAND_KIND,
     crate::timing::DRAW_KIND,
@@ -23,7 +23,7 @@ pub async fn get_history(
 ) -> Result<Vec<crate::timing::DictationRecord>, String> {
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
     let kinds = if commands.unwrap_or(false) {
-        ALL_MODES
+        MAIN_WINDOW_KINDS
     } else {
         DICTATIONS
     };

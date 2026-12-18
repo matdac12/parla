@@ -886,7 +886,7 @@ The check runs only when a save changes a hotkey, so a Draw hotkey that
 clashes since an upgrade never blocks other saves; it just stays unbound
 until you change it. A Draw hotkey that cannot be registered (an unsupported
 key) is saved with a warning under the field; the previous one stays active
-until Parla restarts.
+until Parla restarts, and from then on Draw mode has no hotkey until you fix it.
 
 On Windows the hotkey is a keyboard-only low-level hook that ignores injected
 input; Tauri's global-shortcut plugin merely reserves the accelerator. If the

@@ -684,7 +684,8 @@ function showCommandWarning(text: string | null): void {
  *  its message stays at the field until one of them changes. */
 let drawRefusedFor = "";
 
-function drawHotkeys(settings: Settings): string {
+/** Identifies the hotkeys a save checks the Draw hotkey against. */
+function hotkeysKey(settings: Settings): string {
   return JSON.stringify([settings.draw_hotkey, settings.hotkey, settings.command.enabled, settings.command.hotkey]);
 }
 
@@ -692,15 +693,15 @@ function drawHotkeys(settings: Settings): string {
  *  hotkey; say so next to the field, not only in the Save bar. */
 function showDrawRefusal(submitted: Settings, message: string, saved: boolean): boolean {
   if (!message.includes("Draw hotkey")) return false;
-  drawRefusedFor = drawHotkeys(submitted);
-  showCaptureHint(drawCapture, saved ? message : `${message}, so nothing was saved. Pick another Draw hotkey.`);
+  drawRefusedFor = hotkeysKey(submitted);
+  showCaptureHint(drawAccelerator, saved ? message : `${message}, so nothing was saved. Pick another Draw hotkey.`);
   return true;
 }
 
 function clearStaleDrawWarning(): void {
-  if (drawRefusedFor === "" || !state.settings || drawHotkeys(state.settings) === drawRefusedFor) return;
+  if (drawRefusedFor === "" || !state.settings || hotkeysKey(state.settings) === drawRefusedFor) return;
   drawRefusedFor = "";
-  clearCaptureHint(drawCapture);
+  clearCaptureHint(drawAccelerator);
 }
 
 let commandCaptureActive = false;
@@ -778,8 +779,8 @@ interface AcceleratorCapture {
   key: "hotkey" | "draw_hotkey";
 }
 
-const dictationCapture: AcceleratorCapture = { input: els.hotkey, button: els.capture, hint: els.captureHint, key: "hotkey" };
-const drawCapture: AcceleratorCapture = { input: els.drawHotkey, button: els.drawCapture, hint: els.drawWarning, key: "draw_hotkey" };
+const dictationAccelerator: AcceleratorCapture = { input: els.hotkey, button: els.capture, hint: els.captureHint, key: "hotkey" };
+const drawAccelerator: AcceleratorCapture = { input: els.drawHotkey, button: els.drawCapture, hint: els.drawWarning, key: "draw_hotkey" };
 let capturing: AcceleratorCapture | null = null;
 
 function showCaptureHint(target: AcceleratorCapture, text: string): void {
@@ -1055,7 +1056,7 @@ function wireForm(): void {
     els.replacements.append(row);
     row.querySelector<HTMLInputElement>(".replacement-from")?.focus();
   });
-  for (const target of [dictationCapture, drawCapture]) {
+  for (const target of [dictationAccelerator, drawAccelerator]) {
     target.input.addEventListener("input", () => {
       if (!state.settings) return;
       state.settings[target.key] = target.input.value.trim();

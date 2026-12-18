@@ -161,7 +161,7 @@ function wireRetry(button: HTMLButtonElement): void {
 const isCommand = (record: DictationRecord): boolean => record.kind === "command";
 const isDictation = (record: DictationRecord): boolean => record.kind === "dictation";
 const isDraw = (record: DictationRecord): boolean => record.kind === "draw";
-/** The kinds this window lists (get_history's ALL_MODES). */
+/** The kinds this window lists (get_history's MAIN_WINDOW_KINDS). */
 const SHOWN_KINDS: ReadonlySet<string> = new Set(["dictation", "command", "draw"]);
 
 /** A row's text, meta line and Copy text. */
