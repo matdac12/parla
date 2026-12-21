@@ -113,6 +113,7 @@ fn run(app: &AppHandle, events: mpsc::Sender<DrawEvent>, receiver: mpsc::Receive
         drawing: None,
         thumbnails: None,
         session_folder: None,
+        copier: None,
     };
     let mut controller = Controller::new(ports, &provider_id, model);
     // Once the cap has fired, wait without a limit (Duration::MAX is a plain recv).
@@ -150,6 +151,8 @@ struct AppPorts {
     thumbnails: Option<super::thumbnails::ThumbnailStack>,
     /// The session's folder for its Shots, made at the first one.
     session_folder: Option<PathBuf>,
+    /// Sends the Shots to `shot_copy_host`, started with that folder.
+    copier: Option<super::remote::Copier>,
 }
 
 impl Drop for AppPorts {
@@ -204,16 +207,25 @@ impl Ports for AppPorts {
     fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
         let dir = match &self.session_folder {
             Some(dir) => dir,
-            None => self
-                .session_folder
-                .insert(super::shot::new_session_folder(&self.app)?),
+            None => {
+                let dir = super::shot::new_session_folder(&self.app)?;
+                self.copier = super::remote::Copier::start(&self.settings.shot_copy_host);
+                self.session_folder.insert(dir)
+            }
         };
-        super::shot::take(dir, point, marks)
+        let shot = super::shot::take(dir, point, marks)?;
+        if let Some(copier) = &self.copier {
+            copier.copy(&shot);
+        }
+        Ok(shot)
     }
 
     fn discard_shot(&mut self, shot: &Path) {
         if let Err(error) = std::fs::remove_file(shot) {
             log_error!("Cannot delete the Shot {}: {error}", shot.display());
+        }
+        if let Some(copier) = &self.copier {
+            copier.delete(shot);
         }
     }
 

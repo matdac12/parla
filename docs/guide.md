@@ -622,6 +622,23 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
   cross.
 - Shots are PNG files in a `draw` folder in Parla's app data
   (`%APPDATA%\com.matdac6.parla\draw\`), one folder per session, kept 3 days.
+- **Copy Shots to another machine (SSH)** (Settings → **Draw mode** card,
+  `shot_copy_host`, empty and off by default) is for agents that run on a Linux
+  or Mac machine and cannot open a Windows path. Give it an SSH host this PC
+  logs in to without a password (`ssh <host>` once in a terminal first, to
+  accept its key). Each Shot is then also copied there, in the background, as
+  soon as it is taken: `draw\<session>\<N>.png` here is
+  `~/.parla/draw/<session>/<N>.png` there. All Shots go, whichever machine you
+  paste into. Deleting a Point deletes its copy, and each new copy removes the
+  sessions older than 3 days. The text on the clipboard does not change, so
+  tell the agents on that machine once, in their `AGENTS.md` or `CLAUDE.md`:
+
+  ```text
+  A `[Shot N: C:\...\draw\<session>\<N>.png]` in my message is a screenshot.
+  Open it at `~/.parla/draw/<session>/<N>.png`.
+  ```
+
+  A failed copy never holds up the session: the reason is in `parla.log`.
 - **Copy last draw again** in the tray menu puts the newest Draw session's
   text back on the clipboard, also after a restart (it reads the session's
   history row). Once its Shots are gone after the 3 days, it copies nothing

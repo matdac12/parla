@@ -34,6 +34,7 @@ mockIPC((command, args) => {
       dim_other_audio: false, dim_audio_level: 50,
       command: { enabled: false, hotkey: "LCtrl+Shift", model: "", reasoning_effort: "none", reminders: false },
       draw_hotkey: "Win+Shift+D",
+      shot_copy_host: "",
       providers: {},
     };
     case "list_providers": return [{ id: "openai", display_name: "OpenAI", available: true, reason: null }, { id: "xai", display_name: "xAI Grok", available: true, reason: null }];
@@ -251,6 +252,17 @@ await check("clipboard preference saves without modifying language detection", a
   assert(savedSettings.streaming_enabled === false && savedSettings.live_captions === false, "Live preferences were not saved independently");
   assert(!savedSettings.providers.openai?.language, "Language detection was changed");
 });
+await check("the SSH host for Shots saves trimmed, and is empty at first", async () => {
+  go("dictation");
+  const field = document.getElementById("shot-copy-host");
+  assert(field.value === "", `SSH host loaded as ${field.value}`);
+  field.value = " my-linux ";
+  field.dispatchEvent(new Event("input"));
+  document.getElementById("settings-form").requestSubmit();
+  await settle();
+  assert(savedSettings?.shot_copy_host === "my-linux", "SSH host was not saved");
+});
+
 await check("the Draw hotkey saves, and a refused one says why at the field", async () => {
   go("dictation");
   const field = document.getElementById("draw-hotkey");

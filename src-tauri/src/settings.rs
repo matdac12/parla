@@ -35,6 +35,9 @@ pub struct Settings {
     pub command: CommandSettings,
     /// The Draw hotkey (PARLA-115): starts and finishes a Draw session.
     pub draw_hotkey: String,
+    /// The SSH host each Shot is also copied to (`draw::remote`, PARLA-129).
+    /// Empty, the default, copies nothing.
+    pub shot_copy_host: String,
     pub providers: BTreeMap<String, serde_json::Value>,
 }
 
@@ -125,6 +128,7 @@ impl Default for Settings {
             dim_audio_level: crate::dim::DEFAULT_LEVEL_PERCENT,
             command: CommandSettings::default(),
             draw_hotkey: crate::hotkey::DEFAULT_DRAW_SHORTCUT.into(),
+            shot_copy_host: String::new(),
             providers: BTreeMap::new(),
         }
     }
@@ -253,6 +257,7 @@ mod vocabulary_tests {
         assert!(s.dim_other_audio, "dimming is on for existing users");
         assert!(s.auto_send, "auto-send is on for existing users");
         assert!(s.safety_net, "the Safety Net is on for existing users");
+        assert_eq!(s.shot_copy_host, "", "Shots stay here for existing users");
         assert_eq!(s.dim_audio_level, crate::dim::DEFAULT_LEVEL_PERCENT);
     }
     #[test]
@@ -338,6 +343,15 @@ pub fn validate_vocabulary(terms: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// One SSH destination (`host` or `user@host`), or empty for off. A leading
+/// `-` would reach ssh as an option.
+pub fn validate_shot_copy_host(host: &str) -> Result<(), String> {
+    if host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("The SSH host for Shots must be one name, like my-linux or me@my-linux".into());
+    }
+    Ok(())
+}
+
 /// Bounds and sanitizes local word replacements. Never echo user entries in errors.
 pub fn validate_replacements(rules: &[Replacement]) -> Result<(), String> {
     if rules.len() > 200 {
@@ -374,6 +388,21 @@ mod validation_tests {
         assert!(validate_vocabulary(&vec!["term".into(); 101]).is_err());
         assert!(validate_vocabulary(&["x".repeat(51)]).is_err());
         assert!(validate_vocabulary(&["è".repeat(50), "API & tools".into()]).is_ok());
+    }
+
+    #[test]
+    fn the_shot_copy_host_is_one_ssh_destination_or_empty() {
+        for host in [
+            "",
+            "my-linux",
+            "me@my-linux.example.ts.net",
+            "me@100.64.0.1",
+        ] {
+            assert!(validate_shot_copy_host(host).is_ok(), "{host}");
+        }
+        for host in ["-oProxyCommand=x", "my linux", "a\nb"] {
+            assert!(validate_shot_copy_host(host).is_err(), "{host}");
+        }
     }
 
     #[test]

@@ -277,6 +277,7 @@ fn save_with(
 ) -> Result<SaveResult, String> {
     settings::validate_vocabulary(&requested.vocabulary)?;
     settings::validate_replacements(&requested.replacements)?;
+    settings::validate_shot_copy_host(&requested.shot_copy_host)?;
     settings::command_chord(&requested)?;
     let previous = shared.read().map_err(|_| "Settings lock poisoned")?.clone();
     // Model and effort are read per command run; only the chord needs applying.

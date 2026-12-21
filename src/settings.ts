@@ -109,6 +109,7 @@ const els = {
   drawHotkey: byId<HTMLInputElement>("draw-hotkey"),
   drawCapture: byId<HTMLButtonElement>("draw-capture"),
   drawWarning: byId<HTMLParagraphElement>("draw-hotkey-warning"),
+  shotCopyHost: byId<HTMLInputElement>("shot-copy-host"),
   commandModel: byId<HTMLInputElement>("command-model"),
   commandEffort: byId<HTMLSelectElement>("command-effort"),
   commandReminders: byId<HTMLInputElement>("command-reminders"),
@@ -944,6 +945,7 @@ async function onSettingsChanged(): Promise<void> {
   const texts = [
     [els.hotkey, "hotkey"], [els.delay, "restore_delay_ms"], [els.vocabulary, "vocabulary"],
     [els.commandHotkey, "command"], [els.commandModel, "command"], [els.drawHotkey, "draw_hotkey"],
+    [els.shotCopyHost, "shot_copy_host"],
   ] as const;
   const typed = texts.map(([input]) => input.value);
   const keepReplacements = touched.has("replacements");
@@ -1043,6 +1045,7 @@ function fillForm(settings: Settings, updateReplacements = true): void {
   els.commandEffort.value = settings.command.reasoning_effort;
   els.commandReminders.checked = settings.command.reminders;
   els.drawHotkey.value = settings.draw_hotkey;
+  els.shotCopyHost.value = settings.shot_copy_host;
 }
 
 function wireForm(): void {
@@ -1064,6 +1067,11 @@ function wireForm(): void {
     });
     target.button.addEventListener("click", () => startCapture(target));
   }
+  els.shotCopyHost.addEventListener("input", () => {
+    if (!state.settings) return;
+    state.settings.shot_copy_host = els.shotCopyHost.value.trim();
+    updateDirty();
+  });
   els.commandEnabled.addEventListener("change", () => {
     if (!state.settings) return;
     state.settings.command.enabled = els.commandEnabled.checked;

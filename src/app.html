@@ -271,6 +271,22 @@
                   It applies on save.
                 </p>
               </div>
+              <div class="field">
+                <label for="shot-copy-host">Copy Shots to another machine (SSH)</label>
+                <input
+                  id="shot-copy-host"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Off"
+                  aria-describedby="shot-copy-host-hint"
+                />
+                <p id="shot-copy-host-hint" class="hint">
+                  For agents that run on a Linux or Mac machine and cannot open a Windows path. Type an SSH host this PC can log in
+                  to without a password, like <code>my-linux</code>, and every Shot is also copied to
+                  <code>~/.parla/draw</code> there, for 3 days. Empty is off.
+                </p>
+              </div>
             </section>
             <section class="card">
               <h2>While I speak</h2>

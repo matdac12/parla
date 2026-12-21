@@ -116,6 +116,8 @@ export interface Settings {
   /** Starts and finishes a Draw session; an accelerator like the dictation
    *  hotkey (default "Win+Shift+D"). */
   draw_hotkey: string;
+  /** The SSH host each Shot is also copied to; empty is off. */
+  shot_copy_host: string;
   providers: Record<string, Record<string, unknown>>;
 }
 
