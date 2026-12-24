@@ -255,7 +255,18 @@ Both use the same shortcut, **Ctrl+Alt+Space** by default (left Alt):
   swallowed only from the start of a recording until the paste, so the focused
   app does not also see it, and behaves normally otherwise.
 
-Safeguards: a hold shorter than 300 ms is discarded silently, so a stray
+#### Macro keypads
+
+A keypad button (a Logitech MX keypad, for instance) can start and stop
+hands-free dictation: give it the full dictation shortcut, **Ctrl+Alt+Space** by
+default. One press starts, the next stops and pastes. The shortcut needs at
+least two modifiers, and Ctrl+Alt alone does nothing from a keypad. Parla
+reserves the shortcut while it runs, so quit Parla while you record it in the
+keypad's app, then start Parla again.
+
+#### Safeguards
+
+A hold shorter than 300 ms is discarded silently, so a stray
 Ctrl+Alt press does nothing; pressing any other key during the hold (another
 Ctrl+Alt shortcut, for instance) cancels it; and only the **left** Alt counts,
 so AltGr on layouts such as Italian (Right Alt plus a synthetic Ctrl) never
@@ -918,7 +929,8 @@ key) is saved with a warning under the field; the previous one stays active
 until Parla restarts, and from then on Draw mode has no hotkey until you fix it.
 
 On Windows the hotkey is a keyboard-only low-level hook that ignores injected
-input; Tauri's global-shortcut plugin merely reserves the accelerator. If the
+input, except the full dictation shortcut (see
+[Macro keypads](#macro-keypads)); Tauri's global-shortcut plugin merely reserves the accelerator. If the
 default is already taken at startup, Parla keeps running with a
 disabled-hotkey tray tooltip so you can rebind it in Settings. `Ctrl+Alt+Space`
 can also conflict with an IME or another global shortcut.

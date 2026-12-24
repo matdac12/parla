@@ -45,7 +45,8 @@ the installer.
   his recordings). Tests use `src-tauri/tests/fixtures/hello.wav`.
 - After touching the hotkey hook or the recorder, ask Mattia to check by hand:
   the first syllable is captured, AltGr typing works, Esc passes through when idle.
-- The keyboard and mouse hooks ignore injected input (SendInput) on purpose. To
+- The keyboard and mouse hooks ignore injected input (SendInput) on purpose; the
+  one exception is the full dictation shortcut (macro keypads, PARLA-130). To
   drive a live check with synthetic input, use a local test-only switch and
   never commit it. Send synthetic clicks only to windows you opened.
 

@@ -1,6 +1,7 @@
 //! Global hold-to-talk shortcut emitting pressed and released events.
 //!
-//! Windows uses a keyboard-only low-level hook with injected-event filtering.
+//! Windows uses a keyboard-only low-level hook that ignores injected events,
+//! except the full dictation shortcut (a macro keypad, PARLA-130).
 //! Tauri reserves the accelerator; its polled release events are ignored.
 //! https://docs.rs/crate/global-hotkey/0.8.0/source/src/platform_impl/windows/mod.rs
 //! https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc
@@ -171,6 +172,27 @@ impl Registration {
             && !self.keys.contains(&key)
             && exactly_held(draw.mods, |code| self.keys.contains(&code)))
         .then_some(HotkeyEvent::DrawHotkey)
+    }
+
+    /// A software-sent (injected) key press: a macro keypad sends the dictation
+    /// shortcut as one quick tap (PARLA-130). Only the full shortcut counts,
+    /// and only with two or more modifiers, so no paste, copy or Enter sent by
+    /// Parla or another tool can match. It emits a press alone and leaves the
+    /// physical key state and hold untouched. `modifiers` is the OS state: the
+    /// tap's own modifiers are already down there when its main key arrives.
+    fn injected_press<M: AsRef<[Code]>>(
+        &self,
+        key: Code,
+        was_down: impl FnOnce() -> bool,
+        modifiers: impl FnOnce() -> Option<M>,
+    ) -> Option<HotkeyEvent> {
+        let shortcut = self.shortcut?;
+        if key != shortcut.key || self.draw_active || was_down() {
+            return None;
+        }
+        let down = modifiers()?;
+        self.chord_satisfied(shortcut, |code| down.as_ref().contains(&code))
+            .then_some(HotkeyEvent::Pressed)
     }
 
     /// Everything one physical key event emits, in order: the dictation
@@ -1380,6 +1402,49 @@ mod tests {
     }
 
     #[test]
+    fn only_the_full_shortcut_counts_when_software_sends_it() {
+        const CTRL: Code = Code::ControlLeft;
+        const ALT: Code = Code::AltLeft;
+        let with = |accelerator: &str| Registration {
+            shortcut: Some(parse_shortcut(accelerator).unwrap()),
+            ..Default::default()
+        };
+        let press = |state: &Registration, key, was_down, down: Option<&[Code]>| {
+            state.injected_press(key, || was_down, || down)
+        };
+        let mut state = with("Ctrl+Alt+Space");
+        let both: Option<&[Code]> = Some(&[CTRL, ALT]);
+
+        // Each tap is one press, and leaves the physical state alone.
+        for _ in 0..2 {
+            assert_eq!(
+                press(&state, Code::Space, false, both),
+                Some(HotkeyEvent::Pressed)
+            );
+            assert!(state.quiet() && state.keys.is_empty());
+        }
+        // The modifiers alone and a key repeat are not presses.
+        assert_eq!(press(&state, ALT, false, both), None);
+        assert_eq!(press(&state, Code::Space, true, both), None);
+        // Missing or extra modifiers, AltGr, and Parla's own synthetic input.
+        for down in [
+            Some(&[][..]),
+            Some(&[CTRL][..]),
+            Some(&[CTRL, ALT, Code::ShiftLeft][..]),
+            Some(&[CTRL, Code::AltRight][..]),
+            None,
+        ] {
+            assert_eq!(press(&state, Code::Space, false, down), None);
+        }
+        // A Draw session silences dictation.
+        state.draw_active = true;
+        assert_eq!(press(&state, Code::Space, false, both), None);
+        // One modifier is too close to a copy another tool sends.
+        let copy = with("Ctrl+C");
+        assert_eq!(press(&copy, Code::KeyC, false, Some(&[CTRL])), None);
+    }
+
+    #[test]
     fn injected_modifier_release_does_not_break_next_hold_with_ctrl_still_held() {
         let mut state = registration();
         state.key_event(
@@ -1795,16 +1860,39 @@ mod windows_hook {
         }
     }
 
+    /// A software-sent key press: only the full dictation shortcut counts.
+    fn handle_injected_press(vk: u32) {
+        let Some(key) = key_code(vk) else { return };
+        CONTEXT.with(|context| {
+            if let Some(context) = context.borrow().as_ref() {
+                let state = context.state.lock().unwrap_or_else(|e| e.into_inner());
+                let event = state.injected_press(
+                    key,
+                    // The PRE-event state, as in `handle`.
+                    || unsafe { GetAsyncKeyState(vk as i32) } < 0,
+                    modifier_snapshot,
+                );
+                if let Some(event) = event {
+                    let _ = context.events.send(event);
+                }
+            }
+        });
+    }
+
     /// One keyboard notification from the hook; true swallows it.
     fn handle(vk: u32, flags: u32, message: u32) -> bool {
-        if flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0 {
-            return false;
-        }
         let pressed = match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
             WM_KEYUP | WM_SYSKEYUP => Some(false),
             _ => None,
         };
+        if flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0 {
+            // A lower-integrity (sandboxed) process must not start the microphone.
+            if flags & LLKHF_LOWER_IL_INJECTED == 0 && pressed == Some(true) {
+                handle_injected_press(vk);
+            }
+            return false;
+        }
         // SeqCst pairs with the paste's disarm: either this sees it, or the
         // paste sees ESC_SWALLOWED.
         if vk == u32::from(VK_ESCAPE) && RECORDING.load(std::sync::atomic::Ordering::SeqCst) {
