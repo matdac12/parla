@@ -257,10 +257,11 @@ Both use the same shortcut, **Ctrl+Alt+Space** by default (left Alt):
 
 #### Macro keypads
 
-A keypad button (a Logitech MX keypad, for instance) can start and stop
-hands-free dictation: give it the full dictation shortcut, **Ctrl+Alt+Space** by
-default. One press starts, the next stops and pastes. The shortcut needs at
-least two modifiers, and Ctrl+Alt alone does nothing from a keypad. Parla
+A keypad button (a Logitech MX keypad, for instance) can dictate both ways.
+Give it the full dictation shortcut, **Ctrl+Alt+Space** by default, for
+hands-free: one press starts, the next stops and pastes. Give it the modifiers
+alone, **Ctrl+Alt**, to hold and talk, if the keypad's app keeps the keys down
+while you hold the button. The shortcut needs at least two modifiers. Parla
 reserves the shortcut while it runs, so quit Parla while you record it in the
 keypad's app, then start Parla again.
 
@@ -929,7 +930,7 @@ key) is saved with a warning under the field; the previous one stays active
 until Parla restarts, and from then on Draw mode has no hotkey until you fix it.
 
 On Windows the hotkey is a keyboard-only low-level hook that ignores injected
-input, except the full dictation shortcut (see
+input, except the dictation shortcut (see
 [Macro keypads](#macro-keypads)); Tauri's global-shortcut plugin merely reserves the accelerator. If the
 default is already taken at startup, Parla keeps running with a
 disabled-hotkey tray tooltip so you can rebind it in Settings. `Ctrl+Alt+Space`

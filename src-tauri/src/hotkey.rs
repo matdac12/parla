@@ -1,7 +1,7 @@
 //! Global hold-to-talk shortcut emitting pressed and released events.
 //!
 //! Windows uses a keyboard-only low-level hook that ignores injected events,
-//! except the full dictation shortcut (a macro keypad, PARLA-130).
+//! except the dictation shortcut, tapped or held (a macro keypad, PARLA-130).
 //! Tauri reserves the accelerator; its polled release events are ignored.
 //! https://docs.rs/crate/global-hotkey/0.8.0/source/src/platform_impl/windows/mod.rs
 //! https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc
@@ -103,6 +103,9 @@ struct Registration {
     keys: std::collections::HashSet<Code>,
     #[cfg(any(windows, test))]
     chord_active: bool,
+    /// Software (a macro keypad) holds the dictation chord.
+    #[cfg(any(windows, test))]
+    software_chord: bool,
     /// The command chord is recognised only while command mode is enabled.
     #[cfg(any(windows, test))]
     command_armed: bool,
@@ -174,25 +177,63 @@ impl Registration {
         .then_some(HotkeyEvent::DrawHotkey)
     }
 
-    /// A software-sent (injected) key press: a macro keypad sends the dictation
-    /// shortcut as one quick tap (PARLA-130). Only the full shortcut counts,
-    /// and only with two or more modifiers, so no paste, copy or Enter sent by
-    /// Parla or another tool can match. It emits a press alone and leaves the
-    /// physical key state and hold untouched. `modifiers` is the OS state: the
-    /// tap's own modifiers are already down there when its main key arrives.
-    fn injected_press<M: AsRef<[Code]>>(
-        &self,
+    /// A software-sent (injected) key, such as a macro keypad's (PARLA-130).
+    /// Software can tap the full dictation shortcut or hold its modifiers,
+    /// with the same events as the keyboard; everything else is ignored. Only
+    /// a shortcut with two or more modifiers counts, so no paste, copy or
+    /// Enter sent by Parla or another tool can match. The physical key state
+    /// and hold stay untouched. `modifiers` is the OS state before this event.
+    fn injected_event<M: AsRef<[Code]>>(
+        &mut self,
         key: Code,
+        pressed: bool,
         was_down: impl FnOnce() -> bool,
         modifiers: impl FnOnce() -> Option<M>,
     ) -> Option<HotkeyEvent> {
+        const CHORD: Chord = Chord::Dictation;
         let shortcut = self.shortcut?;
-        if key != shortcut.key || self.draw_active || was_down() {
+        let modifier = MODIFIER_KEYS.contains(&key);
+        if !pressed {
+            // The chord allows no extra modifier, so any one going up ends it.
+            let ended = modifier && std::mem::take(&mut self.software_chord);
+            return ended.then_some(HotkeyEvent::ChordReleased(CHORD));
+        }
+        if self.software_chord && key != shortcut.key {
+            if was_down() {
+                return None;
+            }
+            self.software_chord = false;
+            return Some(HotkeyEvent::ChordCancelled(CHORD));
+        }
+        let ours = modifier || key == shortcut.key;
+        if !ours || self.draw_active || (modifier && self.chord_active) || was_down() {
             return None;
         }
         let down = modifiers()?;
-        self.chord_satisfied(shortcut, |code| down.as_ref().contains(&code))
-            .then_some(HotkeyEvent::Pressed)
+        let satisfied = self.chord_satisfied(shortcut, |code| {
+            (modifier && code == key) || down.as_ref().contains(&code)
+        });
+        if !satisfied {
+            return None;
+        }
+        if modifier {
+            self.software_chord = true;
+            return Some(HotkeyEvent::ChordPressed(CHORD));
+        }
+        Some(HotkeyEvent::Pressed)
+    }
+
+    /// A physical key pressed while software holds the chord cancels it, as it
+    /// does for a physical hold.
+    fn cancel_software_chord(&mut self, key: Code, pressed: bool) -> Option<HotkeyEvent> {
+        let other = self.software_chord
+            && pressed
+            && !MODIFIER_KEYS.contains(&key)
+            && self.shortcut.is_some_and(|shortcut| shortcut.key != key);
+        if other {
+            self.software_chord = false;
+        }
+        other.then_some(HotkeyEvent::ChordCancelled(Chord::Dictation))
     }
 
     /// Everything one physical key event emits, in order: the dictation
@@ -216,6 +257,7 @@ impl Registration {
         }
         let [recovered, raw] = self.sampled_key_event(key, pressed, false, was_down, modifiers);
         let [dictation, command] = self.chord_event(key, pressed);
+        let dictation = dictation.or(self.cancel_software_chord(key, pressed));
         [recovered, raw, dictation, command, draw]
     }
 
@@ -287,8 +329,12 @@ impl Registration {
     fn chord_reconcile(&mut self, down: &[Code]) -> [Option<HotkeyEvent>; 2] {
         let is_down = |code: Code| down.contains(&code);
         let dictation = match self.shortcut {
-            Some(shortcut) if self.chord_active && !self.chord_satisfied(shortcut, is_down) => {
+            Some(shortcut)
+                if (self.chord_active || self.software_chord)
+                    && !self.chord_satisfied(shortcut, is_down) =>
+            {
                 self.chord_active = false;
+                self.software_chord = false;
                 Some(HotkeyEvent::ChordReleased(Chord::Dictation))
             }
             _ => None,
@@ -364,6 +410,7 @@ impl Registration {
     fn quiet(&self) -> bool {
         !self.hold.pressed
             && !self.chord_active
+            && !self.software_chord
             && !self.command_active
             && !self
                 .shortcut
@@ -1402,15 +1449,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_full_shortcut_counts_when_software_sends_it() {
+    fn a_software_tap_of_the_full_shortcut_is_one_press() {
         const CTRL: Code = Code::ControlLeft;
         const ALT: Code = Code::AltLeft;
         let with = |accelerator: &str| Registration {
             shortcut: Some(parse_shortcut(accelerator).unwrap()),
             ..Default::default()
         };
-        let press = |state: &Registration, key, was_down, down: Option<&[Code]>| {
-            state.injected_press(key, || was_down, || down)
+        let press = |state: &mut Registration, key, was_down, down: Option<&[Code]>| {
+            state.injected_event(key, true, || was_down, || down)
         };
         let mut state = with("Ctrl+Alt+Space");
         let both: Option<&[Code]> = Some(&[CTRL, ALT]);
@@ -1418,14 +1465,13 @@ mod tests {
         // Each tap is one press, and leaves the physical state alone.
         for _ in 0..2 {
             assert_eq!(
-                press(&state, Code::Space, false, both),
+                press(&mut state, Code::Space, false, both),
                 Some(HotkeyEvent::Pressed)
             );
             assert!(state.quiet() && state.keys.is_empty());
         }
-        // The modifiers alone and a key repeat are not presses.
-        assert_eq!(press(&state, ALT, false, both), None);
-        assert_eq!(press(&state, Code::Space, true, both), None);
+        // A key repeat is not a press.
+        assert_eq!(press(&mut state, Code::Space, true, both), None);
         // Missing or extra modifiers, AltGr, and Parla's own synthetic input.
         for down in [
             Some(&[][..]),
@@ -1434,14 +1480,85 @@ mod tests {
             Some(&[CTRL, Code::AltRight][..]),
             None,
         ] {
-            assert_eq!(press(&state, Code::Space, false, down), None);
+            assert_eq!(press(&mut state, Code::Space, false, down), None);
         }
         // A Draw session silences dictation.
         state.draw_active = true;
-        assert_eq!(press(&state, Code::Space, false, both), None);
+        assert_eq!(press(&mut state, Code::Space, false, both), None);
         // One modifier is too close to a copy another tool sends.
-        let copy = with("Ctrl+C");
-        assert_eq!(press(&copy, Code::KeyC, false, Some(&[CTRL])), None);
+        let mut copy = with("Ctrl+C");
+        assert_eq!(press(&mut copy, Code::KeyC, false, Some(&[CTRL])), None);
+    }
+
+    #[test]
+    fn software_holds_the_chord_until_it_releases_it() {
+        const CTRL: Code = Code::ControlLeft;
+        const ALT: Code = Code::AltLeft;
+        const PRESSED: Option<HotkeyEvent> = Some(HotkeyEvent::ChordPressed(Chord::Dictation));
+        const RELEASED: Option<HotkeyEvent> = Some(HotkeyEvent::ChordReleased(Chord::Dictation));
+        const CANCELLED: Option<HotkeyEvent> = Some(HotkeyEvent::ChordCancelled(Chord::Dictation));
+        // `down` is the OS state before the event, as in the hook.
+        fn send(
+            state: &mut Registration,
+            key: Code,
+            pressed: bool,
+            down: &[Code],
+        ) -> Option<HotkeyEvent> {
+            state.injected_event(key, pressed, || down.contains(&key), || Some(down))
+        }
+        let held = || {
+            let mut state = Registration {
+                shortcut: Some(parse_shortcut("Ctrl+Alt+Space").unwrap()),
+                ..Default::default()
+            };
+            assert_eq!(send(&mut state, CTRL, true, &[]), None);
+            assert_eq!(send(&mut state, ALT, true, &[CTRL]), PRESSED);
+            assert!(!state.quiet() && state.keys.is_empty());
+            state
+        };
+
+        // Held, a key repeat and a watchdog tick change nothing; one release.
+        let mut state = held();
+        assert_eq!(send(&mut state, ALT, true, &[CTRL, ALT]), None);
+        assert_eq!(state.chord_reconcile(&[CTRL, ALT]), [None, None]);
+        assert_eq!(send(&mut state, ALT, false, &[CTRL, ALT]), RELEASED);
+        assert_eq!(send(&mut state, CTRL, false, &[CTRL]), None);
+        assert!(state.quiet());
+
+        // A full tap starts the hold, then the main key latches it.
+        let mut state = held();
+        assert_eq!(
+            send(&mut state, Code::Space, true, &[CTRL, ALT]),
+            Some(HotkeyEvent::Pressed)
+        );
+        assert_eq!(send(&mut state, ALT, false, &[CTRL, ALT]), RELEASED);
+
+        // Another key makes it a different shortcut, whoever presses it.
+        let mut state = held();
+        assert_eq!(send(&mut state, Code::KeyT, true, &[CTRL, ALT]), CANCELLED);
+        assert_eq!(send(&mut state, ALT, false, &[CTRL, ALT]), None);
+        let mut state = held();
+        let events = state.hook_events(Code::KeyT, true, || false, || Some([CTRL, ALT]));
+        assert_eq!(events, [None, None, CANCELLED, None, None]);
+
+        // A missed release is caught by the watchdog.
+        let mut state = held();
+        assert_eq!(state.chord_reconcile(&[CTRL]), [RELEASED, None]);
+        assert!(state.quiet());
+
+        // AltGr, Parla's own input, a physical hold and a Draw session.
+        let mut state = Registration {
+            shortcut: Some(parse_shortcut("Ctrl+Alt+Space").unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(send(&mut state, Code::AltRight, true, &[CTRL]), None);
+        let own = state.injected_event(ALT, true, || false, || None::<[Code; 0]>);
+        assert_eq!(own, None);
+        state.chord_active = true;
+        assert_eq!(send(&mut state, ALT, true, &[CTRL]), None);
+        state.chord_active = false;
+        state.draw_active = true;
+        assert_eq!(send(&mut state, ALT, true, &[CTRL]), None);
     }
 
     #[test]
@@ -1860,20 +1977,24 @@ mod windows_hook {
         }
     }
 
-    /// A software-sent key press: only the full dictation shortcut counts.
-    fn handle_injected_press(vk: u32) {
+    /// A software-sent key: only the dictation shortcut counts.
+    fn handle_injected(vk: u32, pressed: bool) {
         let Some(key) = key_code(vk) else { return };
         CONTEXT.with(|context| {
             if let Some(context) = context.borrow().as_ref() {
-                let state = context.state.lock().unwrap_or_else(|e| e.into_inner());
-                let event = state.injected_press(
+                let mut state = context.state.lock().unwrap_or_else(|e| e.into_inner());
+                let event = state.injected_event(
                     key,
+                    pressed,
                     // The PRE-event state, as in `handle`.
                     || unsafe { GetAsyncKeyState(vk as i32) } < 0,
                     modifier_snapshot,
                 );
                 if let Some(event) = event {
                     let _ = context.events.send(event);
+                }
+                if !FAST.get() && !state.quiet() {
+                    set_cadence(true);
                 }
             }
         });
@@ -1888,8 +2009,8 @@ mod windows_hook {
         };
         if flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) != 0 {
             // A lower-integrity (sandboxed) process must not start the microphone.
-            if flags & LLKHF_LOWER_IL_INJECTED == 0 && pressed == Some(true) {
-                handle_injected_press(vk);
+            if let (0, Some(pressed)) = (flags & LLKHF_LOWER_IL_INJECTED, pressed) {
+                handle_injected(vk, pressed);
             }
             return false;
         }
