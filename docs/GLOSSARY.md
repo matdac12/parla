@@ -81,7 +81,7 @@ Shift plus right click (or the pill's Next button): it closes the current Point 
 _Avoid_: send, done, confirm
 
 **Shot**:
-The screenshot of one whole monitor taken at Next, with every Mark drawn since the previous Next. With no Mark it is a plain screenshot. Parla's own windows never appear in it.
+The screenshot taken at Next of the app under the Marks, with every Mark drawn since the previous Next. Marks across two apps show both; with no Mark it is a plain screenshot of the app under the cursor. With no app there it shows the whole monitor. Parla's own windows never appear in it.
 _Avoid_: screenshot, image, capture, snap
 
 **Point**:

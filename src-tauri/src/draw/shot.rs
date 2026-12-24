@@ -1,14 +1,18 @@
-//! Shots: at Next, the monitor of the last Mark (or under the cursor), at its
-//! native physical pixels, with the Marks on that monitor drawn in red, saved as a
-//! PNG in the `draw` folder, one subfolder per Draw session. Session folders
-//! older than `KEEP` are deleted at startup and after each session.
+//! Shots: at Next, the app window under the Marks (or under the cursor, see
+//! `app_window`), at its native physical pixels, with the Marks on its monitor
+//! drawn in red, saved as a PNG in the `draw` folder, one subfolder per Draw
+//! session. Session folders older than `KEEP` are deleted at startup and
+//! after each session.
 //!
 //! The grab is Annota's: one `BitBlt` (`SRCCOPY`, so no cursor) of the
-//! monitor's rect from the screen DC into a 32 bpp DIB. The process is
-//! per-monitor-DPI aware (tao sets it), so every rect is physical. Parla's
-//! own windows are excluded from capture (`overlay::exclude_from_capture`),
+//! monitor's rect from the screen DC into a 32 bpp DIB, cropped to the app
+//! once the Marks are in. The process is per-monitor-DPI aware (tao sets
+//! it), so every rect is physical. Parla's own windows are excluded from capture (`overlay::exclude_from_capture`),
 //! so the grab never sees them.
-use super::{Mark, MonitorId, Pixel, PointId};
+use super::{
+    app_window::{self, Rect},
+    Mark, MonitorId, Pixel, PointId,
+};
 use crate::log::log_error;
 use std::{
     path::{Path, PathBuf},
@@ -80,13 +84,30 @@ pub fn new_session_folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Err(format!("No free session folder for {name}"))
 }
 
-/// Takes `point`'s Shot into `dir`: `dir\<point>.png`. It shows the monitor
-/// of the last Mark, so the Pill's Next on another monitor keeps them, or
-/// with no Mark the monitor under the cursor.
+/// Takes `point`'s Shot into `dir`: `dir\<point>.png`. It shows the
+/// app under the Marks on the last Mark's monitor, so the Pill's Next on
+/// another monitor keeps them, or with no Mark the app under the cursor. With
+/// no app there it shows the whole monitor.
 pub fn take(dir: &Path, point: PointId, marks: &[Mark]) -> Result<PathBuf, String> {
-    let mut grab = grab(marks.last().map(|mark| mark.monitor))?;
+    let windows = app_window::visible();
+    let (at, app) = match marks.last().map(|mark| mark.monitor) {
+        Some(monitor) => {
+            let marks = marks.iter().filter(|mark| mark.monitor == monitor);
+            let MonitorId { x, y } = monitor;
+            (Pixel { x, y }, app_window::under_marks(&windows, marks))
+        }
+        None => {
+            let cursor = cursor()?;
+            let app = app_window::under_cursor(&windows, cursor, app_window::active());
+            (app.map_or(cursor, |app| app.centre()), app)
+        }
+    };
+    let mut grab = grab(at)?;
     for mark in marks.iter().filter(|mark| mark.monitor == grab.monitor) {
         draw_mark(&mut grab.image, &mark.path);
+    }
+    if let Some(app) = app {
+        crop(&mut grab, app);
     }
     let path = dir.join(format!("{point}.png"));
     save_png(&path, &grab.image)
@@ -104,6 +125,33 @@ struct Image {
 struct Grab {
     monitor: MonitorId,
     image: Image,
+}
+
+/// Keeps the part of the monitor `to` covers, or all of it if none.
+fn crop(grab: &mut Grab, to: Rect) {
+    let image = &mut grab.image;
+    let (left, right) = (
+        (to.left - grab.monitor.x).max(0),
+        (to.right - grab.monitor.x).min(image.width),
+    );
+    let (top, bottom) = (
+        (to.top - grab.monitor.y).max(0),
+        (to.bottom - grab.monitor.y).min(image.height),
+    );
+    if left >= right || top >= bottom {
+        return;
+    }
+    let row = image.width as usize * 3;
+    let (from, until) = (left as usize * 3, right as usize * 3);
+    image.rgb = image
+        .rgb
+        .chunks_exact(row)
+        .skip(top as usize)
+        .take((bottom - top) as usize)
+        .flat_map(|row| &row[from..until])
+        .copied()
+        .collect();
+    (image.width, image.height) = (right - left, bottom - top);
 }
 
 /// One Mark's path as a red line; a single pixel is a dot. A path that left
@@ -167,9 +215,24 @@ fn save_png(path: &Path, image: &Image) -> Result<(), String> {
     writer.finish().map_err(|error| error.to_string())
 }
 
-/// `monitor` (by its top left), or the one under the cursor, as it shows now.
+/// Where the cursor is on the virtual screen.
 #[cfg(windows)]
-fn grab(monitor: Option<MonitorId>) -> Result<Grab, String> {
+fn cursor() -> Result<Pixel, String> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: plain query into a local.
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return Err("Cannot find the cursor".into());
+    }
+    Ok(Pixel {
+        x: cursor.x,
+        y: cursor.y,
+    })
+}
+
+/// The monitor at a virtual-screen point, as it shows now.
+#[cfg(windows)]
+fn grab(at: Pixel) -> Result<Grab, String> {
     use std::{mem::size_of, ptr::null_mut};
     use windows_sys::Win32::{
         Foundation::POINT,
@@ -179,24 +242,13 @@ fn grab(monitor: Option<MonitorId>) -> Result<Grab, String> {
             BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             SRCCOPY,
         },
-        UI::WindowsAndMessaging::GetCursorPos,
     };
 
     // SAFETY: plain Win32 calls on locals; every GDI object made here is
     // released before returning, and the DIB's bits are read only while
     // its bitmap lives.
     unsafe {
-        let point = match monitor {
-            Some(MonitorId { x, y }) => POINT { x, y },
-            None => {
-                let mut cursor = POINT { x: 0, y: 0 };
-                if GetCursorPos(&mut cursor) == 0 {
-                    return Err("Cannot find the cursor".into());
-                }
-                cursor
-            }
-        };
-        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromPoint(POINT { x: at.x, y: at.y }, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(monitor, &mut info) == 0 {
@@ -265,6 +317,52 @@ fn grab(monitor: Option<MonitorId>) -> Result<Grab, String> {
 }
 
 #[cfg(not(windows))]
-fn grab(_monitor: Option<MonitorId>) -> Result<Grab, String> {
+fn cursor() -> Result<Pixel, String> {
     Err("Shots need Windows".into())
+}
+
+#[cfg(not(windows))]
+fn grab(_at: Pixel) -> Result<Grab, String> {
+    Err("Shots need Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 4x3 monitor left of the primary, each pixel its own number.
+    fn monitor() -> Grab {
+        Grab {
+            monitor: MonitorId { x: -4, y: 0 },
+            image: Image {
+                width: 4,
+                height: 3,
+                rgb: (0..12u8).flat_map(|pixel| [pixel; 3]).collect(),
+            },
+        }
+    }
+
+    fn cropped(left: i32, top: i32, right: i32, bottom: i32) -> (i32, i32, Vec<u8>) {
+        let mut grab = monitor();
+        crop(
+            &mut grab,
+            Rect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        );
+        let pixels = grab.image.rgb.chunks(3).map(|rgb| rgb[0]).collect();
+        (grab.image.width, grab.image.height, pixels)
+    }
+
+    #[test]
+    fn a_crop_keeps_the_apps_part_of_the_monitor() {
+        assert_eq!(cropped(-2, 1, 0, 3), (2, 2, vec![6, 7, 10, 11]));
+        // A window half off the monitor.
+        assert_eq!(cropped(-10, -5, -3, 2), (1, 2, vec![0, 4]));
+        // One that is not on it leaves the monitor whole.
+        assert_eq!(cropped(5, 0, 9, 3), (4, 3, (0..12).collect()));
+    }
 }

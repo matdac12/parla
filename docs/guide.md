@@ -612,10 +612,13 @@ to finish. Like dictation, the transcript is raw: Draw mode never calls an LLM.
   monitor. A Shift+click that barely moves makes no Mark. Without Shift the
   mouse works as usual. Marks stay until the next Next, then fade.
 - **Next**: Shift + right click (or the pill's Next button) closes a **Point**:
-  a **Shot** of the monitor with its Marks drawn in, plus the words said since
-  the previous Next. Next with no Mark takes a plain Shot. The pill and the
-  layer the Marks are drawn on never appear in a Shot. Each Point is
-  transcribed as soon as it closes.
+  a **Shot** with its Marks drawn in, plus the words said since the previous
+  Next. The Shot shows only the app you marked, so an agent chat beside it
+  stays out; Marks across two apps show both. Next with no Mark takes a plain
+  Shot of the app under the cursor, or of the active app from the pill's
+  button. Where there is no app (the desktop, the taskbar), it shows the whole
+  monitor. The pill and the layer the Marks are drawn on never appear in a
+  Shot. Each Point is transcribed as soon as it closes.
 - Each Shot joins a stack of thumbnails in the bottom left of the primary
   monitor, newest on top, numbered like its Shot marker; past five, the oldest
   fold into a **+N** badge. A thumbnail's **✕** deletes its Point (Shot and

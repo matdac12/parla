@@ -11,6 +11,7 @@
 //! drawing overlay sends `MarkAdded` and `Next`, the thumbnail stack sends
 //! `PointDeleted`.
 
+mod app_window;
 pub(crate) mod drawing_overlay;
 mod last;
 mod remote;
@@ -39,8 +40,8 @@ use std::{
 /// number, which counts the Points still there.
 pub type PointId = u32;
 
-/// One pixel of a Mark, in the Shot's image pixels: physical pixels from the
-/// top left of the Mark's monitor.
+/// One pixel of a Mark, in physical pixels from the top left of the Mark's
+/// monitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pixel {
     pub x: i32,
@@ -150,8 +151,8 @@ pub trait Ports {
     /// Ends the recorder run: the audio since the last cut.
     fn stop_recording(&mut self) -> RecoveryAudio;
     fn discard_recording(&mut self);
-    /// Takes `point`'s Shot of the monitor under the cursor, with the
-    /// `marks` on that monitor drawn in, and saves it: its PNG's path.
+    /// Takes `point`'s Shot of the app under the `marks`, drawn in, or
+    /// under the cursor, and saves it: its PNG's path.
     fn take_shot(&mut self, point: PointId, marks: &[Mark]) -> Result<PathBuf, String>;
     /// Deletes a Shot of a Point that is dropped.
     fn discard_shot(&mut self, shot: &Path);
